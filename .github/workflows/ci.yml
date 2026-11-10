@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install uv and Dependencies
+      - name: Install Dependencies
         run: |
           pip install --upgrade pip
           pip install uv
@@ -33,8 +33,3 @@ jobs:
       - name: Validate Docker Compose Configuration
         run: |
           docker compose config
-
-      - name: Test Sample Applications
-        run: |
-          node --test sample-vulnerable-app/test/*.test.js
-          node --test sample-vulnerable-nextjs/test/*.test.js

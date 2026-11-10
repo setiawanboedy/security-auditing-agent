@@ -1,5 +1,5 @@
 import os
-import shutil
+import json
 import tempfile
 import pytest
 from unittest.mock import AsyncMock
@@ -12,13 +12,22 @@ from src.sandbox.docker_runner import TestRunResult
 
 @pytest.mark.asyncio
 async def test_full_remediation_e2e_flow():
-    # Setup temporary working directory by copying sample-vulnerable-app
-    workspace_root = os.path.dirname(os.path.dirname(__file__))
-    sample_src = os.path.join(workspace_root, "sample-vulnerable-app")
+    # Setup self-contained temporary working directory with simulated target files
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as target_dir:
+        # Create self-contained package.json
+        pkg_json = {
+            "name": "sample-vulnerable-app",
+            "version": "1.0.0",
+            "dependencies": {
+                "nanoid": "3.3.7"
+            }
+        }
+        with open(os.path.join(target_dir, "package.json"), "w", encoding="utf-8") as f:
+            json.dump(pkg_json, f, indent=2)
 
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_work_dir:
-        target_dir = os.path.join(temp_work_dir, "sample-vulnerable-app")
-        shutil.copytree(sample_src, target_dir)
+        # Create self-contained server.js importing nanoid
+        with open(os.path.join(target_dir, "server.js"), "w", encoding="utf-8") as f:
+            f.write("const { nanoid } = require('nanoid');\nconsole.log(nanoid());\n")
 
         # 1. Setup Mock LLM Client
         mock_llm = AsyncMock()
@@ -27,12 +36,6 @@ async def test_full_remediation_e2e_flow():
             "{\n"
             "  \"name\": \"sample-vulnerable-app\",\n"
             "  \"version\": \"1.0.0\",\n"
-            "  \"description\": \"Target testbed repository for Autonomous Security Auditing Bot\",\n"
-            "  \"main\": \"server.js\",\n"
-            "  \"scripts\": {\n"
-            "    \"start\": \"node server.js\",\n"
-            "    \"test\": \"node --test test/*.test.js\"\n"
-            "  },\n"
             "  \"dependencies\": {\n"
             "    \"nanoid\": \"3.3.8\"\n"
             "  }\n"
