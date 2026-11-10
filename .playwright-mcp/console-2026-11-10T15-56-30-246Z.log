@@ -111,3 +111,35 @@
     at https://web.telegram.org/a/worker-C3BR--7q.js:2298:166641
     at async Rc (https://web.telegram.org/a/worker-C3BR--7q.js:2298:166738)
     at async e._updateLoop (https://web.telegram.org/a/worker-C3BR--7q.js:2298:150973) @ https://web.telegram.org/a/worker-C3BR--7q.js:2297
+[  548288ms] [WARNING] Error: TIMEOUT
+    at https://web.telegram.org/a/worker-C3BR--7q.js:2298:166641
+    at async Rc (https://web.telegram.org/a/worker-C3BR--7q.js:2298:166738)
+    at async e._updateLoop (https://web.telegram.org/a/worker-C3BR--7q.js:2298:150973) @ https://web.telegram.org/a/worker-C3BR--7q.js:2297
+[  566526ms] [WARNING] Error: TIMEOUT
+    at https://web.telegram.org/a/worker-C3BR--7q.js:2298:166641
+    at async Rc (https://web.telegram.org/a/worker-C3BR--7q.js:2298:166738)
+    at async e._updateLoop (https://web.telegram.org/a/worker-C3BR--7q.js:2298:150973) @ https://web.telegram.org/a/worker-C3BR--7q.js:2297
+[  584755ms] [WARNING] Error: TIMEOUT
+    at https://web.telegram.org/a/worker-C3BR--7q.js:2298:166641
+    at async Rc (https://web.telegram.org/a/worker-C3BR--7q.js:2298:166738)
+    at async e._updateLoop (https://web.telegram.org/a/worker-C3BR--7q.js:2298:150973) @ https://web.telegram.org/a/worker-C3BR--7q.js:2297
+[  602968ms] [WARNING] Error: TIMEOUT
+    at https://web.telegram.org/a/worker-C3BR--7q.js:2298:166641
+    at async Rc (https://web.telegram.org/a/worker-C3BR--7q.js:2298:166738)
+    at async e._updateLoop (https://web.telegram.org/a/worker-C3BR--7q.js:2298:150973) @ https://web.telegram.org/a/worker-C3BR--7q.js:2297
+[  621215ms] [WARNING] Error: TIMEOUT
+    at https://web.telegram.org/a/worker-C3BR--7q.js:2298:166641
+    at async Rc (https://web.telegram.org/a/worker-C3BR--7q.js:2298:166738)
+    at async e._updateLoop (https://web.telegram.org/a/worker-C3BR--7q.js:2298:150973) @ https://web.telegram.org/a/worker-C3BR--7q.js:2297
+[  639452ms] [WARNING] Error: TIMEOUT
+    at https://web.telegram.org/a/worker-C3BR--7q.js:2298:166641
+    at async Rc (https://web.telegram.org/a/worker-C3BR--7q.js:2298:166738)
+    at async e._updateLoop (https://web.telegram.org/a/worker-C3BR--7q.js:2298:150973) @ https://web.telegram.org/a/worker-C3BR--7q.js:2297
+[  657667ms] [WARNING] Error: TIMEOUT
+    at https://web.telegram.org/a/worker-C3BR--7q.js:2298:166641
+    at async Rc (https://web.telegram.org/a/worker-C3BR--7q.js:2298:166738)
+    at async e._updateLoop (https://web.telegram.org/a/worker-C3BR--7q.js:2298:150973) @ https://web.telegram.org/a/worker-C3BR--7q.js:2297
+[  675899ms] [WARNING] Error: TIMEOUT
+    at https://web.telegram.org/a/worker-C3BR--7q.js:2298:166641
+    at async Rc (https://web.telegram.org/a/worker-C3BR--7q.js:2298:166738)
+    at async e._updateLoop (https://web.telegram.org/a/worker-C3BR--7q.js:2298:150973) @ https://web.telegram.org/a/worker-C3BR--7q.js:2297

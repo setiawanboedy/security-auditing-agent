@@ -67,6 +67,15 @@ N8N_BASIC_AUTH_PASSWORD=password123
 
 ## 3. Tahap 3: Menjalankan Stack via Docker Compose
 
+### Opsi A: Menggunakan Script Otomatis WSL / Linux (Paling Cepat)
+Jika menggunakan WSL atau Linux, Anda cukup menjalankan 1 perintah script launcher otomatis:
+```bash
+chmod +x run_wsl.sh
+./run_wsl.sh
+```
+Script ini akan otomatis memverifikasi Docker, menyiapkan folder & permission, menjalankan `docker compose up -d --build`, memantau healthcheck, dan menampilkan link dashboard yang siap dibuka di browser Windows Anda.
+
+### Opsi B: Menjalankan Manual
 Jalankan seluruh service di server/VPS:
 ```bash
 docker compose up -d --build
