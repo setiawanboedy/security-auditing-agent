@@ -1,0 +1,92 @@
+rules:
+  # --- Rule 1: React & Next.js Dangerous HTML Injection (XSS) ---
+  - id: nextjs-react-dangerouslysetinnerhtml
+    message: "Detected use of dangerouslySetInnerHTML with potentially untrusted user content, leading to Cross-Site Scripting (XSS)."
+    severity: ERROR
+    languages: [javascript, typescript]
+    patterns:
+      - pattern: |
+          <$TAG ... dangerouslySetInnerHTML={{ __html: $EXPR }} ... />
+      - pattern-not: |
+          <$TAG ... dangerouslySetInnerHTML={{ __html: "..." }} ... />
+    metadata:
+      cwe:
+        - "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
+      owasp:
+        - "A03:2021 - Injection"
+      impact: CRITICAL
+      confidence: HIGH
+
+  # --- Rule 2: SQL Injection via String Concatenation / Interpolation ---
+  - id: javascript-node-sql-injection-concat
+    message: "Detected SQL statement constructed via dynamic string concatenation or template literal without parameterization."
+    severity: ERROR
+    languages: [javascript, typescript]
+    patterns:
+      - pattern-either:
+          - pattern: |
+              $QUERY = "... " + $VAR + " ...";
+              ...
+              $DB.all($QUERY, ...);
+          - pattern: |
+              $QUERY = "... " + $VAR;
+              ...
+              $DB.query($QUERY, ...);
+          - pattern: |
+              $QUERY = `... ${$VAR} ...`;
+              ...
+              $DB.query($QUERY, ...);
+          - pattern: |
+              $QUERY = `... ${$VAR} ...`;
+              ...
+              $DB.raw($QUERY, ...);
+          - pattern: |
+              $SQL = "... " + $VAR;
+              ...
+              $CONN.execute($SQL, ...);
+    metadata:
+      cwe:
+        - "CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"
+      owasp:
+        - "A03:2021 - Injection"
+      impact: CRITICAL
+      confidence: HIGH
+
+  # --- Rule 3: Hardcoded API Keys and Secrets ---
+  - id: generic-hardcoded-high-entropy-secret
+    message: "Detected potential hardcoded secret or API credential in source code."
+    severity: WARNING
+    languages: [javascript, typescript, python]
+    patterns:
+      - pattern-either:
+          - pattern: |
+              $KEY = "=~/^(sk-[a-zA-Z0-9]{32,}|ghp_[a-zA-Z0-9]{36}|AIza[0-9A-Za-z-_]{35})$/"
+          - pattern: |
+              const $KEY = "=~/^(sk-[a-zA-Z0-9]{32,}|ghp_[a-zA-Z0-9]{36}|AIza[0-9A-Za-z-_]{35})$/";
+    metadata:
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      owasp:
+        - "A07:2021 - Identification and Authentication Failures"
+      impact: HIGH
+      confidence: HIGH
+
+  # --- Rule 4: Arbitrary Command Execution / Path Traversal ---
+  - id: node-child-process-command-injection
+    message: "Direct execution of dynamic commands via child_process may lead to remote code execution (RCE)."
+    severity: ERROR
+    languages: [javascript, typescript]
+    patterns:
+      - pattern-either:
+          - pattern: child_process.exec($CMD, ...)
+          - pattern: exec($CMD, ...)
+      - pattern-not: child_process.exec("...", ...)
+      - pattern-not: exec("...", ...)
+    metadata:
+      cwe:
+        - "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
+      owasp:
+        - "A03:2021 - Injection"
+      impact: CRITICAL
+      confidence: HIGH
+

@@ -68,6 +68,7 @@ services:
     container_name: security-agent-core
     restart: unless-stopped
     environment:
+      - LLM_PROVIDER=${LLM_PROVIDER:-litellm}
       - POSTGRES_URL=${POSTGRES_URL:-postgresql://secbot:change_this_secure_password@postgres:5432/security_bot}
       - REDIS_URL=redis://redis:6379/0
       - LITELLM_ENDPOINT=${LITELLM_ENDPOINT:-http://litellm:4000}
@@ -78,6 +79,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./workspace:/app/workspace
+      - ${HOME:-~}/.gemini:/root/.gemini:ro
     depends_on:
       - postgres
       - redis
@@ -102,7 +104,7 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - OLLAMA_API_BASE=${OLLAMA_API_BASE:-http://host.docker.internal:11434}
+      - OLLAMA_API_BASE=${OLLAMA_API_BASE:-http://ollama:11434}
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
     volumes:
       - ./litellm-config.yaml:/app/config.yaml
@@ -110,6 +112,18 @@ services:
     depends_on:
       - postgres
       - redis
+    networks:
+      - internal-network
+
+  # --- Local Open-Source LLM Service (Ollama) ---
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama-local
+    restart: unless-stopped
+    volumes:
+      - ./ollamadata:/root/.ollama
+    ports:
+      - "11434:11434"
     networks:
       - internal-network
 
@@ -151,4 +165,3 @@ networks:
     driver: bridge
   internal-network:
     driver: bridge
-

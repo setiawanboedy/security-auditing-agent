@@ -12,6 +12,12 @@ model_list:
       model: openai/gpt-4o
       api_key: "os.environ/OPENAI_API_KEY"
 
+  # Local Open-Source Option for Patching
+  - model_name: patch-model-local
+    litellm_params:
+      model: ollama/qwen2.5-coder:14b
+      api_base: "os.environ/OLLAMA_API_BASE"
+
   # --- Tier 2: Fast Reasoning (Reachability Triage & Quick Filtering) ---
   - model_name: triage-model
     litellm_params:
@@ -23,6 +29,12 @@ model_list:
     litellm_params:
       model: openai/gpt-4o-mini
       api_key: "os.environ/OPENAI_API_KEY"
+
+  # Local Open-Source Option for Triage
+  - model_name: triage-model-local
+    litellm_params:
+      model: ollama/qwen2.5-coder:7b
+      api_base: "os.environ/OLLAMA_API_BASE"
 
   # --- Tier 3: Local Fallback (Ollama / Self-Hosted) ---
   - model_name: local-coder
@@ -37,11 +49,10 @@ router_settings:
   num_retries: 2
   timeout: 60
   fallbacks:
-    - patch-model: ["patch-model-backup", "local-coder"]
-    - triage-model: ["triage-model-backup", "local-coder"]
+    - patch-model: ["patch-model-backup", "patch-model-local", "local-coder"]
+    - triage-model: ["triage-model-backup", "triage-model-local", "local-coder"]
 
 general_settings:
   master_key: "os.environ/LITELLM_MASTER_KEY"
   max_budget: 5.0  # Daily budget limit in USD to prevent runaway loops
   budget_duration: "1d"
-

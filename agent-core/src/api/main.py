@@ -31,6 +31,11 @@ class ScanTriggerRequest(BaseModel):
     work_dir: Optional[str] = None
 
 
+class BatchScanTriggerRequest(BaseModel):
+    repositories: List[str]
+    target_branch: Optional[str] = "main"
+
+
 class ApprovalCallbackRequest(BaseModel):
     run_id: str
     vuln_id: str

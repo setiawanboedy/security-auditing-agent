@@ -11,7 +11,7 @@ from ..schemas.state import SecurityAgentState, VulnerabilityItem
 from ..scanners.trivy import TrivyScanner
 from ..scanners.semgrep import SemgrepScanner
 from ..triage.reachability import ReachabilityAnalyzer
-from ..llm.client import LiteLLMClient
+from ..llm.client import LiteLLMClient, create_llm_client
 from ..sandbox.docker_runner import DockerSandboxRunner
 from ..vcs.github import GitHubClient
 from ..config import settings
@@ -44,13 +44,13 @@ class SecurityAgentNodes:
 
     def __init__(
         self,
-        llm_client: Optional[LiteLLMClient] = None,
+        llm_client: Optional[Any] = None,
         sandbox_runner: Optional[DockerSandboxRunner] = None,
         trivy_scanner: Optional[TrivyScanner] = None,
         semgrep_scanner: Optional[SemgrepScanner] = None,
         github_client: Optional[GitHubClient] = None
     ):
-        self.llm = llm_client or LiteLLMClient()
+        self.llm = llm_client or create_llm_client()
         self.sandbox = sandbox_runner or DockerSandboxRunner()
         self.trivy = trivy_scanner or TrivyScanner()
         self.semgrep = semgrep_scanner or SemgrepScanner()

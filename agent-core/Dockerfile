@@ -35,8 +35,9 @@ RUN pip install --no-cache-dir -U pip setuptools wheel \
     && pip install --no-cache-dir -r requirements.txt \
     && pip install --no-cache-dir semgrep
 
-# Copy application source code
+# Copy application source code and custom rules
 COPY src/ /app/src/
+COPY semgrep-rules/ /app/semgrep-rules/
 
 # Set Python path so `src` is importable
 ENV PYTHONPATH=/app

@@ -1,8 +1,10 @@
 import asyncio
 import json
 import logging
+import os
 import shutil
-from typing import List, Union, Dict, Any
+from pathlib import Path
+from typing import List, Union, Dict, Any, Optional
 
 from .base import BaseScanner
 from ..schemas.state import VulnerabilityItem, SeverityLevel, ScannerSource
@@ -15,15 +17,21 @@ class SemgrepScanner(BaseScanner):
 
     SEMGREP_SEVERITY_MAP = {
         "ERROR": SeverityLevel.CRITICAL.value,
-        "WARNING": SeverityLevel.HIGH.value,   # When impact is high, or default map
+        "WARNING": SeverityLevel.HIGH.value,
         "INFO": SeverityLevel.LOW.value,
         "EXPERIMENT": SeverityLevel.LOW.value,
     }
 
     ALLOWED_SEVERITIES = {SeverityLevel.CRITICAL.value, SeverityLevel.HIGH.value}
 
-    def __init__(self, cli_path: str = "semgrep"):
+    def __init__(self, cli_path: str = "semgrep", custom_rules_path: Optional[str] = None):
         self.cli_path = cli_path
+        # Auto-detect default custom rules directory if not explicitly provided
+        if not custom_rules_path:
+            default_rule = Path(__file__).resolve().parent.parent.parent / "semgrep-rules" / "custom-security-rules.yaml"
+            if default_rule.exists():
+                custom_rules_path = str(default_rule)
+        self.custom_rules_path = custom_rules_path
 
     def _normalize_severity(self, extra: Dict[str, Any]) -> str:
         """Map Semgrep severity & metadata impact to standardized CRITICAL/HIGH."""
@@ -101,11 +109,18 @@ class SemgrepScanner(BaseScanner):
         cmd = [
             self.cli_path,
             "scan",
-            "--config", config,
+            "--config", config
+        ]
+
+        # Include custom local rules if present
+        if self.custom_rules_path and os.path.exists(self.custom_rules_path):
+            cmd.extend(["--config", self.custom_rules_path])
+
+        cmd.extend([
             "--json",
             "--quiet",
             target_dir
-        ]
+        ])
 
         logger.info(f"Running Semgrep scan: {' '.join(cmd)}")
         process = await asyncio.create_subprocess_exec(
@@ -122,4 +137,3 @@ class SemgrepScanner(BaseScanner):
             raise RuntimeError(f"Semgrep execution error: {err_msg}")
 
         return self.parse_report(stdout.decode())
-
