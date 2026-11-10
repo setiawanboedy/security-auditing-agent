@@ -10,6 +10,8 @@ from ..graph.workflow import create_security_agent_graph
 from ..config import settings
 from .terminal import terminal_router
 from .dashboard import dashboard_router
+from .github_routes import github_router
+from .store import RUNS_STORE
 
 logger = logging.getLogger(__name__)
 
@@ -19,12 +21,10 @@ app = FastAPI(
     description="LangGraph-powered Autonomous Security Auditing & Auto-Remediation Bot"
 )
 
-# Include Dashboard & Web Terminal routers
+# Include Dashboard, Web Terminal, and GitHub routers
 app.include_router(dashboard_router)
 app.include_router(terminal_router)
-
-# In-memory store for active runs (mirrored to PostgreSQL in production)
-RUNS_STORE: Dict[str, Dict[str, Any]] = {}
+app.include_router(github_router)
 
 # Initialize compiled LangGraph workflow
 nodes = SecurityAgentNodes()
@@ -70,7 +70,15 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
     except Exception as e:
         logger.error(f"Pipeline run {run_id} encountered an error: {repr(e)}", exc_info=True)
         RUNS_STORE[run_id]["status"] = "FAILED"
-        RUNS_STORE[run_id]["error"] = str(e) or repr(e)
+        err_msg = str(e) or repr(e)
+        RUNS_STORE[run_id]["error"] = err_msg
+
+        # Update in_progress step to failed if any
+        if "steps" in RUNS_STORE[run_id]:
+            for step in RUNS_STORE[run_id]["steps"]:
+                if step.get("status") == "in_progress":
+                    step["status"] = "failed"
+                    step["logs"].append(f"[ERROR] Step execution aborted: {err_msg}")
 
 
 @app.get("/health")
@@ -90,19 +98,35 @@ async def dispatch_scan(request: ScanTriggerRequest, background_tasks: Backgroun
     work_dir = request.work_dir or f"{settings.workspace_path}/{repo_name}"
 
     initial_state = SecurityAgentState(
+        run_id=run_id,
         repo_url=request.repo_url,
         repo_name=repo_name,
         target_branch=request.target_branch or "main",
         work_dir=work_dir
     )
 
+    from ..graph.step_logger import StepLogger
     RUNS_STORE[run_id] = {
         "run_id": run_id,
         "repo_name": repo_name,
         "repo_url": request.repo_url,
+        "target_branch": request.target_branch or "main",
         "status": "QUEUED",
         "stage": "initialized",
-        "state": initial_state.model_dump()
+        "steps": [
+            {
+                "id": s["id"],
+                "name": s["name"],
+                "status": "queued",
+                "duration": "0s",
+                "logs": []
+            }
+            for s in StepLogger.DEFAULT_STEPS
+        ],
+        "state": initial_state.model_dump(),
+        "detected_vulns": [],
+        "is_verified": False,
+        "pr_url": None
     }
 
     # Dispatch to background task execution
@@ -117,11 +141,18 @@ async def dispatch_scan(request: ScanTriggerRequest, background_tasks: Backgroun
 
 
 @app.get("/scan/status/{run_id}")
+@app.get("/api/runs/{run_id}")
 async def get_scan_status(run_id: str) -> Dict[str, Any]:
     """Check progress, status, and results of a scan run."""
     if run_id not in RUNS_STORE:
         raise HTTPException(status_code=404, detail="Scan run not found.")
     return RUNS_STORE[run_id]
+
+
+@app.get("/api/runs")
+async def list_runs() -> List[Dict[str, Any]]:
+    """List all active and completed runs."""
+    return list(RUNS_STORE.values())
 
 
 @app.post("/remediate/callback")

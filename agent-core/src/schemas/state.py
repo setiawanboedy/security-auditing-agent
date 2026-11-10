@@ -32,6 +32,7 @@ class VulnerabilityItem(BaseModel):
 
 
 class SecurityAgentState(BaseModel):
+    run_id: Optional[str] = Field(default=None, description="Active execution Run ID")
     repo_url: str
     repo_name: str
     target_branch: str = "main"

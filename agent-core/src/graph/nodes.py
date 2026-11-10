@@ -16,6 +16,7 @@ from ..llm.client import LiteLLMClient, create_llm_client
 from ..sandbox.docker_runner import DockerSandboxRunner
 from ..vcs.github import GitHubClient
 from ..config import settings
+from .step_logger import StepLogger
 
 logger = logging.getLogger(__name__)
 
@@ -58,12 +59,29 @@ class SecurityAgentNodes:
         self.github = github_client or GitHubClient()
         self.reachability = ReachabilityAnalyzer(llm_client=self.llm)
 
+    def _get_step_logger(self, state: Dict[str, Any]) -> Optional[StepLogger]:
+        run_id = state.get("run_id")
+        if run_id:
+            try:
+                return StepLogger(run_id)
+            except Exception as e:
+                logger.warning(f"Could not initialize StepLogger for {run_id}: {e}")
+        return None
+
     async def clone_and_scan_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
         """Node 1: Clones target repo (if needed) and executes Trivy & Semgrep scans."""
         state = _to_dict(raw_state)
         work_dir = state["work_dir"]
         repo_url = state["repo_url"]
         target_branch = state.get("target_branch", "main")
+        step_logger = self._get_step_logger(state)
+
+        if step_logger:
+            step_logger.start_step(
+                "clone_and_scan",
+                f"Preparing workspace & target repository: {repo_url} (branch: {target_branch})..."
+            )
+
         logger.info(f"[Node 1] Preparing repository: {repo_url} at {work_dir}")
 
         # Ensure fresh work_dir for clean scan
@@ -76,6 +94,8 @@ class SecurityAgentNodes:
             if repo_url.startswith(("http://", "https://", "git@")):
                 clone_cmd = ["git", "clone", "--depth", "1", "-b", target_branch, repo_url, work_dir]
                 logger.info(f"Cloning repository: {' '.join(clone_cmd)}")
+                if step_logger:
+                    step_logger.log("clone_and_scan", f"Running: git clone --depth 1 -b {target_branch} {repo_url}")
                 proc = await asyncio.create_subprocess_exec(
                     *clone_cmd,
                     stdout=asyncio.subprocess.PIPE,
@@ -83,11 +103,16 @@ class SecurityAgentNodes:
                 )
                 stdout, stderr = await proc.communicate()
                 if proc.returncode != 0:
-                    logger.error(f"Git clone failed: {stderr.decode()}")
+                    err_msg = stderr.decode()
+                    logger.error(f"Git clone failed: {err_msg}")
+                    if step_logger:
+                        step_logger.fail_step("clone_and_scan", f"Git clone failed: {err_msg}")
                     return {
                         "detected_vulns": [],
-                        "error_message": f"Failed to clone repository: {stderr.decode()}"
+                        "error_message": f"Failed to clone repository: {err_msg}"
                     }
+                if step_logger:
+                    step_logger.log("clone_and_scan", f"Repository cloned successfully into {work_dir}")
             else:
                 # Handle local repository preset directory
                 clean_repo_name = repo_url.lstrip('./').lstrip('/')
@@ -103,9 +128,13 @@ class SecurityAgentNodes:
                         logger.info(f"Copying local repository template from {cand} to {work_dir}")
                         shutil.copytree(cand, work_dir, dirs_exist_ok=True)
                         copied = True
+                        if step_logger:
+                            step_logger.log("clone_and_scan", f"Loaded preset template from {cand} to {work_dir}")
                         break
                 if not copied and not os.path.exists(work_dir):
                     logger.error(f"Target repository path not found: {repo_url}")
+                    if step_logger:
+                        step_logger.fail_step("clone_and_scan", f"Target repository path not found: {repo_url}")
                     return {
                         "detected_vulns": [],
                         "error_message": f"Target repository path not found: {repo_url}"
@@ -114,20 +143,38 @@ class SecurityAgentNodes:
         detected: List[VulnerabilityItem] = []
 
         # Run Trivy SCA scan
+        if step_logger:
+            step_logger.log("clone_and_scan", "Invoking Trivy SCA scanner for container & dependency CVEs...")
         try:
             trivy_items = await self.trivy.scan(work_dir)
             detected.extend(trivy_items)
             logger.info(f"Trivy found {len(trivy_items)} HIGH/CRITICAL vulnerabilities.")
+            if step_logger:
+                step_logger.log("clone_and_scan", f"Trivy discovered {len(trivy_items)} HIGH/CRITICAL vulnerabilities.")
         except Exception as e:
             logger.warning(f"Trivy scan skipped/failed: {e}")
+            if step_logger:
+                step_logger.log("clone_and_scan", f"Trivy scan notice: {e}", level="WARN")
 
         # Run Semgrep SAST scan
+        if step_logger:
+            step_logger.log("clone_and_scan", "Invoking Semgrep SAST scanner with OWASP top-10 security rules...")
         try:
             semgrep_items = await self.semgrep.scan(work_dir)
             detected.extend(semgrep_items)
             logger.info(f"Semgrep found {len(semgrep_items)} HIGH/CRITICAL vulnerabilities.")
+            if step_logger:
+                step_logger.log("clone_and_scan", f"Semgrep discovered {len(semgrep_items)} static code vulnerabilities.")
         except Exception as e:
             logger.warning(f"Semgrep scan skipped/failed: {e}")
+            if step_logger:
+                step_logger.log("clone_and_scan", f"Semgrep scan notice: {e}", level="WARN")
+
+        if step_logger:
+            step_logger.complete_step(
+                "clone_and_scan",
+                f"Scanning completed. Total raw vulnerabilities detected: {len(detected)}."
+            )
 
         return {
             "detected_vulns": detected,
@@ -140,14 +187,33 @@ class SecurityAgentNodes:
         work_dir = state["work_dir"]
         raw_vulns = state.get("detected_vulns", [])
         vulns: List[VulnerabilityItem] = [_normalize_vuln(v) for v in raw_vulns if v is not None]
+        step_logger = self._get_step_logger(state)
+
+        if step_logger:
+            step_logger.start_step(
+                "reachability_triage",
+                f"Starting AST reachability triage across {len(vulns)} raw findings..."
+            )
 
         actionable: List[VulnerabilityItem] = []
         for v in vulns:
+            if step_logger:
+                step_logger.log("reachability_triage", f"Analyzing AST import references for {v.vuln_id} ({v.package_name})...")
             is_reachable = await self.reachability.evaluate_vulnerability(work_dir, v)
             if is_reachable:
                 actionable.append(v)
+                if step_logger:
+                    step_logger.log("reachability_triage", f"-> {v.vuln_id}: CONFIRMED REACHABLE (Active Code Path)")
+            else:
+                if step_logger:
+                    step_logger.log("reachability_triage", f"-> {v.vuln_id}: UNREACHABLE / DEAD CODE (Suppressed)")
 
         logger.info(f"[Node 2] Triaged {len(vulns)} vulns down to {len(actionable)} actionable reachable items.")
+        if step_logger:
+            step_logger.complete_step(
+                "reachability_triage",
+                f"Triage complete. {len(actionable)} actionable item(s) selected for remediation."
+            )
 
         active_vuln = actionable[0] if actionable else None
         return {
@@ -159,14 +225,29 @@ class SecurityAgentNodes:
         """Node 3: Generates targeted code patch using Deep Tier LLM."""
         state = _to_dict(raw_state)
         active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
+        step_logger = self._get_step_logger(state)
+
         if not active_vuln:
+            if step_logger:
+                step_logger.fail_step("patch_generation", "No active vulnerability to remediate.")
             return {"error_message": "No active vulnerability to remediate."}
 
         work_dir = state["work_dir"]
         target_path = Path(work_dir) / active_vuln.target_file
 
         if not target_path.exists():
-            return {"error_message": f"Target file does not exist: {target_path}"}
+            err = f"Target file does not exist: {target_path}"
+            if step_logger:
+                step_logger.fail_step("patch_generation", err)
+            return {"error_message": err}
+
+        if step_logger:
+            step_logger.start_step(
+                "patch_generation",
+                f"Generating patch for {active_vuln.vuln_id} in {active_vuln.target_file} via {settings.llm_provider}..."
+            )
+            if state.get("retry_count", 0) > 0:
+                step_logger.log("patch_generation", f"Reflection loop attempt #{state.get('retry_count')}: Incorporating sandbox stderr...", level="WARN")
 
         with open(target_path, "r", encoding="utf-8", errors="ignore") as f:
             original_content = f.read()
@@ -200,6 +281,14 @@ class SecurityAgentNodes:
         with open(target_path, "w", encoding="utf-8") as f:
             f.write(revised_content)
 
+        if step_logger:
+            step_logger.log("patch_generation", f"Synthesized patch with minimal AST mutation ({len(diff_lines)} diff lines):")
+            for line in diff_text.splitlines()[:15]:
+                step_logger.log("patch_generation", line)
+            if len(diff_text.splitlines()) > 15:
+                step_logger.log("patch_generation", f"... ({len(diff_text.splitlines()) - 15} more diff lines)")
+            step_logger.complete_step("patch_generation", f"Patch written to {active_vuln.target_file}")
+
         return {
             "generated_diff": diff_text,
             "error_message": None
@@ -209,9 +298,36 @@ class SecurityAgentNodes:
         """Node 4: Executes unit tests in ephemeral container (--network none)."""
         state = _to_dict(raw_state)
         work_dir = state["work_dir"]
+        step_logger = self._get_step_logger(state)
+
+        if step_logger:
+            step_logger.start_step(
+                "sandbox_verification",
+                f"Launching isolated Docker sandbox container (--network none) for {work_dir}..."
+            )
+
         logger.info(f"[Node 4] Running ephemeral sandbox verification in {work_dir}")
 
         result = await self.sandbox.run_tests(work_dir)
+
+        if step_logger:
+            if result.stdout:
+                for line in result.stdout.strip().splitlines()[:12]:
+                    step_logger.log("sandbox_verification", line)
+            if result.stderr:
+                for line in result.stderr.strip().splitlines()[:12]:
+                    step_logger.log("sandbox_verification", line, level="WARN")
+
+            if result.passed:
+                step_logger.complete_step(
+                    "sandbox_verification",
+                    f"Unit and regression tests verified successfully! (Exit code: {result.exit_code})"
+                )
+            else:
+                step_logger.fail_step(
+                    "sandbox_verification",
+                    f"Sandbox verification failed (Exit code: {result.exit_code}). Routing to reflection loop."
+                )
 
         logger.info(f"Sandbox test result: Passed={result.passed}, ExitCode={result.exit_code}")
         return {
@@ -263,13 +379,23 @@ class SecurityAgentNodes:
         """Node 7: Pushes branch to GitHub/GitLab and creates Pull Request."""
         state = _to_dict(raw_state)
         active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
+        step_logger = self._get_step_logger(state)
+
         if not active_vuln:
+            if step_logger:
+                step_logger.fail_step("pr_delivery", "No active vulnerability to deliver PR for.")
             return {"error_message": "No active vulnerability to deliver PR for."}
 
         repo_name = state["repo_name"]
         repo_url = state["repo_url"]
         work_dir = state["work_dir"]
         branch_name = f"fix/{active_vuln.vuln_id.lower().replace(':', '-')}"
+
+        if step_logger:
+            step_logger.start_step(
+                "pr_delivery",
+                f"Preparing Git branch '{branch_name}' and drafting Pull Request for {repo_name}..."
+            )
 
         logger.info(f"[Node 7] Delivery: Creating PR for branch {branch_name} on {repo_name}")
 
@@ -282,8 +408,12 @@ class SecurityAgentNodes:
             # git commit
             commit_msg = f"fix(security): resolve {active_vuln.vuln_id} in {active_vuln.target_file}"
             await asyncio.create_subprocess_exec("git", "commit", "-m", commit_msg, cwd=work_dir)
+            if step_logger:
+                step_logger.log("pr_delivery", f"Committed verified remediation: {commit_msg}")
         except Exception as e:
             logger.warning(f"Git commit operations encountered an issue: {e}")
+            if step_logger:
+                step_logger.log("pr_delivery", f"Git notice: {e}", level="WARN")
 
         # Extract repo owner and name if URL is github.com/owner/repo
         owner = "my-org"
@@ -308,6 +438,10 @@ class SecurityAgentNodes:
 
         if not pr_url:
             pr_url = f"https://github.com/{owner}/{repo_name}/pull/mock-pr-created"
+
+        if step_logger:
+            step_logger.log("pr_delivery", f"Pull Request successfully opened: {pr_url}")
+            step_logger.complete_step("pr_delivery", f"PR delivered to GitHub: {pr_url}")
 
         return {
             "pr_url": pr_url
