@@ -1,0 +1,46 @@
+model_list:
+  # --- Tier 1: Deep Reasoning (Patch Generation & Reflection) ---
+  - model_name: patch-model
+    litellm_params:
+      model: anthropic/claude-3-5-sonnet-20241022
+      api_key: "os.environ/ANTHROPIC_API_KEY"
+      rpm: 60
+      tpm: 80000
+
+  - model_name: patch-model-backup
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: "os.environ/OPENAI_API_KEY"
+
+  # --- Tier 2: Fast Reasoning (Reachability Triage & Quick Filtering) ---
+  - model_name: triage-model
+    litellm_params:
+      model: gemini/gemini-2.0-flash
+      api_key: "os.environ/GEMINI_API_KEY"
+      rpm: 120
+
+  - model_name: triage-model-backup
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: "os.environ/OPENAI_API_KEY"
+
+  # --- Tier 3: Local Fallback (Ollama / Self-Hosted) ---
+  - model_name: local-coder
+    litellm_params:
+      model: ollama/qwen2.5-coder:14b
+      api_base: "os.environ/OLLAMA_API_BASE"
+
+router_settings:
+  routing_strategy: "usage-based-routing"
+  redis_host: "redis"
+  redis_port: 6379
+  num_retries: 2
+  timeout: 60
+  fallbacks:
+    - patch-model: ["patch-model-backup", "local-coder"]
+    - triage-model: ["triage-model-backup", "local-coder"]
+
+general_settings:
+  master_key: "os.environ/LITELLM_MASTER_KEY"
+  max_budget: 5.0  # Daily budget limit in USD to prevent runaway loops
+  budget_duration: "1d"

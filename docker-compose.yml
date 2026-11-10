@@ -1,0 +1,153 @@
+version: "3.8"
+
+services:
+  # --- Reverse Proxy Layer ---
+  traefik:
+    image: traefik:v3.1
+    container_name: traefik
+    restart: unless-stopped
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--certificatesresolvers.myresolver.acme.tlschallenge=true"
+      - "--certificatesresolvers.myresolver.acme.email=${TRAEFIK_ACME_EMAIL:-admin@example.com}"
+      - "--certificatesresolvers.myresolver.acme.storage=/letsencrypt/acme.json"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./letsencrypt:/letsencrypt
+    networks:
+      - edge-network
+
+  # --- Orchestrator & HITL Layer ---
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: n8n-orchestrator
+    restart: unless-stopped
+    environment:
+      - N8N_BASIC_AUTH_ACTIVE=${N8N_BASIC_AUTH_ACTIVE:-true}
+      - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER:-admin}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD:-admin}
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:-secret-encryption-key}
+      - EXECUTIONS_MODE=queue
+      - QUEUE_BULL_REDIS_HOST=redis
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_DATABASE=${POSTGRES_DB:-security_bot}
+      - DB_POSTGRESDB_USER=${POSTGRES_USER:-secbot}
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD:-change_this_secure_password}
+      - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5678/}
+    depends_on:
+      - redis
+      - postgres
+    volumes:
+      - ./n8n_data:/home/node/.n8n
+    networks:
+      - internal-network
+      - edge-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.n8n.rule=Host(`${N8N_HOST:-n8n.localhost}`)"
+      - "traefik.http.routers.n8n.entrypoints=websecure"
+      - "traefik.http.routers.n8n.tls.certresolver=myresolver"
+      - "traefik.http.services.n8n.loadbalancer.server.port=5678"
+
+  # --- Agent Runtime & Scanning Core ---
+  security-agent-core:
+    build:
+      context: ./agent-core
+      dockerfile: Dockerfile
+    container_name: security-agent-core
+    restart: unless-stopped
+    environment:
+      - POSTGRES_URL=${POSTGRES_URL:-postgresql://secbot:change_this_secure_password@postgres:5432/security_bot}
+      - REDIS_URL=redis://redis:6379/0
+      - LITELLM_ENDPOINT=${LITELLM_ENDPOINT:-http://litellm:4000}
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+      - DOCKER_HOST=unix:///var/run/docker.sock
+      - GITHUB_TOKEN=${GITHUB_TOKEN}
+      - WORKSPACE_PATH=/app/workspace
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./workspace:/app/workspace
+    depends_on:
+      - postgres
+      - redis
+      - litellm
+    networks:
+      - internal-network
+      - edge-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.agent-core.rule=Host(`${AGENT_CORE_HOST:-agent.localhost}`)"
+      - "traefik.http.routers.agent-core.entrypoints=websecure"
+      - "traefik.http.routers.agent-core.tls.certresolver=myresolver"
+      - "traefik.http.services.agent-core.loadbalancer.server.port=8000"
+
+  # --- LLM Gateway Layer ---
+  litellm:
+    image: ghcr.io/berriai/litellm:main-latest
+    container_name: litellm-proxy
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-secbot}:${POSTGRES_PASSWORD:-change_this_secure_password}@postgres:5432/${POSTGRES_DB:-security_bot}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - OLLAMA_API_BASE=${OLLAMA_API_BASE:-http://host.docker.internal:11434}
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+    volumes:
+      - ./litellm-config.yaml:/app/config.yaml
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - internal-network
+
+  # --- Data & Queue Storage Layer ---
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: postgres-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-secbot}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change_this_secure_password}
+      - POSTGRES_DB=${POSTGRES_DB:-security_bot}
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    networks:
+      - internal-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-secbot} -d ${POSTGRES_DB:-security_bot}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis-queue
+    restart: unless-stopped
+    volumes:
+      - ./redisdata:/data
+    networks:
+      - internal-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+networks:
+  edge-network:
+    driver: bridge
+  internal-network:
+    driver: bridge

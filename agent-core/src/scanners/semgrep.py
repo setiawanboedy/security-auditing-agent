@@ -1,0 +1,124 @@
+import asyncio
+import json
+import logging
+import shutil
+from typing import List, Union, Dict, Any
+
+from .base import BaseScanner
+from ..schemas.state import VulnerabilityItem, SeverityLevel, ScannerSource
+
+logger = logging.getLogger(__name__)
+
+
+class SemgrepScanner(BaseScanner):
+    """SAST Scanner implementation using Semgrep OSS CLI."""
+
+    SEMGREP_SEVERITY_MAP = {
+        "ERROR": SeverityLevel.CRITICAL.value,
+        "WARNING": SeverityLevel.HIGH.value,   # When impact is high, or default map
+        "INFO": SeverityLevel.LOW.value,
+        "EXPERIMENT": SeverityLevel.LOW.value,
+    }
+
+    ALLOWED_SEVERITIES = {SeverityLevel.CRITICAL.value, SeverityLevel.HIGH.value}
+
+    def __init__(self, cli_path: str = "semgrep"):
+        self.cli_path = cli_path
+
+    def _normalize_severity(self, extra: Dict[str, Any]) -> str:
+        """Map Semgrep severity & metadata impact to standardized CRITICAL/HIGH."""
+        raw_sev = (extra.get("severity") or "INFO").upper()
+        metadata = extra.get("metadata") or {}
+        impact = (metadata.get("impact") or "").upper()
+
+        if impact in ("HIGH", "CRITICAL"):
+            return impact
+        if raw_sev == "ERROR":
+            return SeverityLevel.CRITICAL.value
+        elif raw_sev == "WARNING":
+            return SeverityLevel.HIGH.value
+        elif raw_sev == "INFO":
+            return SeverityLevel.LOW.value
+        return SeverityLevel.UNKNOWN.value
+
+    def parse_report(self, raw_report: Union[str, Dict[str, Any]]) -> List[VulnerabilityItem]:
+        """Parse Semgrep JSON output and extract HIGH and CRITICAL vulnerabilities."""
+        if isinstance(raw_report, str):
+            try:
+                data = json.loads(raw_report)
+            except json.JSONDecodeError as e:
+                logger.error(f"Failed to decode Semgrep JSON output: {e}")
+                return []
+        elif isinstance(raw_report, dict):
+            data = raw_report
+        else:
+            return []
+
+        results = data.get("results", [])
+        if not results:
+            return []
+
+        vulnerabilities: List[VulnerabilityItem] = []
+
+        for item in results:
+            extra = item.get("extra") or {}
+            normalized_sev = self._normalize_severity(extra)
+
+            if normalized_sev not in self.ALLOWED_SEVERITIES:
+                continue
+
+            check_id = item.get("check_id") or "semgrep.rule"
+            target_file = item.get("path") or "unknown"
+            message = extra.get("message") or "Security vulnerability detected by Semgrep"
+            lines = extra.get("lines")
+
+            start_pos = item.get("start") or {}
+            end_pos = item.get("end") or {}
+            line_start = start_pos.get("line")
+            line_end = end_pos.get("line")
+
+            vulnerabilities.append(
+                VulnerabilityItem(
+                    vuln_id=check_id,
+                    source=ScannerSource.SEMGREP.value,
+                    severity=normalized_sev,
+                    target_file=target_file,
+                    description=message.strip(),
+                    line_start=line_start,
+                    line_end=line_end,
+                    code_snippet=lines.strip() if lines else None,
+                    is_reachable=True  # Direct AST match in repository code
+                )
+            )
+
+        return vulnerabilities
+
+    async def scan(self, target_dir: str, config: str = "auto") -> List[VulnerabilityItem]:
+        """Run `semgrep scan` on target directory and return parsed findings."""
+        if not shutil.which(self.cli_path):
+            raise FileNotFoundError(f"Semgrep binary not found in PATH: {self.cli_path}")
+
+        cmd = [
+            self.cli_path,
+            "scan",
+            "--config", config,
+            "--json",
+            "--quiet",
+            target_dir
+        ]
+
+        logger.info(f"Running Semgrep scan: {' '.join(cmd)}")
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE
+        )
+        stdout, stderr = await process.communicate()
+
+        # Semgrep returns 0 on clean or findings, non-zero on fatal errors
+        if process.returncode not in (0, 1) and not stdout:
+            err_msg = stderr.decode().strip()
+            logger.error(f"Semgrep scan failed (exit code {process.returncode}): {err_msg}")
+            raise RuntimeError(f"Semgrep execution error: {err_msg}")
+
+        return self.parse_report(stdout.decode())
