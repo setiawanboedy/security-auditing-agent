@@ -19,6 +19,15 @@ from ..config import settings
 logger = logging.getLogger(__name__)
 
 
+def _to_dict(state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
+    """Helper to ensure state is accessible as a dictionary."""
+    if isinstance(state, dict):
+        return state
+    if hasattr(state, "model_dump"):
+        return state.model_dump()
+    return vars(state)
+
+
 def _normalize_vuln(vuln: Union[VulnerabilityItem, Dict[str, Any], None]) -> Optional[VulnerabilityItem]:
     """Helper to ensure active_vuln is a VulnerabilityItem instance."""
     if vuln is None:
@@ -48,8 +57,9 @@ class SecurityAgentNodes:
         self.github = github_client or GitHubClient()
         self.reachability = ReachabilityAnalyzer(llm_client=self.llm)
 
-    async def clone_and_scan_node(self, state: Dict[str, Any]) -> Dict[str, Any]:
+    async def clone_and_scan_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
         """Node 1: Clones target repo (if needed) and executes Trivy & Semgrep scans."""
+        state = _to_dict(raw_state)
         work_dir = state["work_dir"]
         repo_url = state["repo_url"]
         target_branch = state.get("target_branch", "main")
@@ -96,8 +106,9 @@ class SecurityAgentNodes:
             "error_message": None if detected else "No high/critical vulnerabilities found."
         }
 
-    async def reachability_triage_node(self, state: Dict[str, Any]) -> Dict[str, Any]:
+    async def reachability_triage_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
         """Node 2: Evaluates reachability of detected vulnerabilities to eliminate dead dependencies."""
+        state = _to_dict(raw_state)
         work_dir = state["work_dir"]
         raw_vulns = state.get("detected_vulns", [])
         vulns: List[VulnerabilityItem] = [_normalize_vuln(v) for v in raw_vulns if v is not None]
@@ -116,8 +127,9 @@ class SecurityAgentNodes:
             "active_vuln": active_vuln
         }
 
-    async def patch_generation_node(self, state: Dict[str, Any]) -> Dict[str, Any]:
+    async def patch_generation_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
         """Node 3: Generates targeted code patch using Deep Tier LLM."""
+        state = _to_dict(raw_state)
         active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
         if not active_vuln:
             return {"error_message": "No active vulnerability to remediate."}
@@ -165,8 +177,9 @@ class SecurityAgentNodes:
             "error_message": None
         }
 
-    async def sandbox_verification_node(self, state: Dict[str, Any]) -> Dict[str, Any]:
+    async def sandbox_verification_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
         """Node 4: Executes unit tests in ephemeral container (--network none)."""
+        state = _to_dict(raw_state)
         work_dir = state["work_dir"]
         logger.info(f"[Node 4] Running ephemeral sandbox verification in {work_dir}")
 
@@ -178,8 +191,9 @@ class SecurityAgentNodes:
             "test_output": result.stderr if not result.passed else result.stdout
         }
 
-    async def reflection_and_retry_node(self, state: Dict[str, Any]) -> Dict[str, Any]:
+    async def reflection_and_retry_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
         """Node 5: Manages retry counter and reflection loop."""
+        state = _to_dict(raw_state)
         retry_count = state.get("retry_count", 0) + 1
         logger.warning(f"[Node 5] Reflection loop retry {retry_count}/{state.get('max_retries', 3)}")
 
@@ -187,8 +201,9 @@ class SecurityAgentNodes:
             "retry_count": retry_count
         }
 
-    async def human_approval_gate(self, state: Dict[str, Any]) -> Dict[str, Any]:
+    async def human_approval_gate(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
         """Node 6: Dispatches approval request to n8n webhook for Telegram/Slack confirmation."""
+        state = _to_dict(raw_state)
         logger.info("[Node 6] Awaiting human approval via n8n webhook callback...")
         active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
 
@@ -213,8 +228,9 @@ class SecurityAgentNodes:
             "human_approved": state.get("human_approved", False)
         }
 
-    async def pr_delivery_node(self, state: Dict[str, Any]) -> Dict[str, Any]:
+    async def pr_delivery_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
         """Node 7: Pushes branch to GitHub/GitLab and creates Pull Request."""
+        state = _to_dict(raw_state)
         active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
         if not active_vuln:
             return {"error_message": "No active vulnerability to deliver PR for."}

@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 
 
 class TestRunResult(NamedTuple):
+    __test__ = False
     passed: bool
     exit_code: int
     stdout: str
