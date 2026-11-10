@@ -68,9 +68,9 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
 
         logger.info(f"Pipeline run {run_id} finished. PR URL: {final_state.get('pr_url')}")
     except Exception as e:
-        logger.error(f"Pipeline run {run_id} encountered an error: {e}")
+        logger.error(f"Pipeline run {run_id} encountered an error: {repr(e)}", exc_info=True)
         RUNS_STORE[run_id]["status"] = "FAILED"
-        RUNS_STORE[run_id]["error"] = str(e)
+        RUNS_STORE[run_id]["error"] = str(e) or repr(e)
 
 
 @app.get("/health")

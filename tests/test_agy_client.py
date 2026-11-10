@@ -83,6 +83,8 @@ async def test_agy_client_cli_command_args():
         assert "System Instructions: Be concise" in args[2]
         assert args[3] == "--model"
         assert args[4] == "gemini-3.8-flash"
+        assert args[5] == "--effort"
+        assert args[6] == "low"
 
 
 def test_create_llm_client_factory():

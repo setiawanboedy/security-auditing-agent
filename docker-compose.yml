@@ -78,6 +78,8 @@ services:
       - DOCKER_HOST=unix:///var/run/docker.sock
       - GITHUB_TOKEN=${GITHUB_TOKEN}
       - WORKSPACE_PATH=/app/workspace
+      - RUNNING_IN_DOCKER=true
+      - CONTAINER_NAME=security-agent-core
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./workspace:/app/workspace

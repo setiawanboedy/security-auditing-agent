@@ -61,15 +61,16 @@ class AgyClient:
         cmd = [self.cli_path, "--print", full_prompt]
         if self.model:
             cmd.extend(["--model", self.model])
+        cmd.extend(["--effort", "low"])
 
-        logger.info(f"Dispatching query via AGY CLI: {self.cli_path} (model: {self.model})")
+        logger.info(f"Dispatching query via AGY CLI: {self.cli_path} (model: {self.model}, effort: low)")
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
-        stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=120)
+        stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=180)
 
         if proc.returncode != 0:
             err_msg = stderr_bytes.decode(errors="replace").strip()

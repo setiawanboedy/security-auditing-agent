@@ -62,17 +62,34 @@ class DockerSandboxRunner:
 
         abs_repo_dir = os.path.abspath(repo_dir)
 
-        docker_args = [
-            "docker", "run", "--rm",
-            "--network", "none",
-            "--memory", self.memory_limit,
-            f"--cpus={self.cpu_limit}",
-            f"--pids-limit={self.pids_limit}",
-            "--tmpfs", "/tmp",
-            "-v", f"{abs_repo_dir}:/app:rw",
-            "-w", "/app",
-            image
-        ] + cmd
+        # Detect if executing from inside a docker container (Docker-outside-of-Docker pattern)
+        is_in_container = os.path.exists("/.dockerenv") or os.environ.get("RUNNING_IN_DOCKER") == "true"
+        container_name = os.environ.get("CONTAINER_NAME", "security-agent-core")
+
+        if is_in_container:
+            docker_args = [
+                "docker", "run", "--rm",
+                "--network", "none",
+                "--memory", self.memory_limit,
+                f"--cpus={self.cpu_limit}",
+                f"--pids-limit={self.pids_limit}",
+                "--tmpfs", "/tmp",
+                "--volumes-from", container_name,
+                "-w", abs_repo_dir,
+                image
+            ] + cmd
+        else:
+            docker_args = [
+                "docker", "run", "--rm",
+                "--network", "none",
+                "--memory", self.memory_limit,
+                f"--cpus={self.cpu_limit}",
+                f"--pids-limit={self.pids_limit}",
+                "--tmpfs", "/tmp",
+                "-v", f"{abs_repo_dir}:/app:rw",
+                "-w", "/app",
+                image
+            ] + cmd
 
         logger.info(f"Running sandbox test: {' '.join(docker_args)}")
 

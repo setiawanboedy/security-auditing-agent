@@ -42,8 +42,9 @@ RUN pip install --no-cache-dir -U pip setuptools wheel \
 COPY src/ /app/src/
 COPY semgrep-rules/ /app/semgrep-rules/
 
-# Set Python path so `src` is importable
+# Set Python path so `src` is importable and configure git safe directory
 ENV PYTHONPATH=/app
+RUN git config --global --add safe.directory "*"
 
 EXPOSE 8000
 
