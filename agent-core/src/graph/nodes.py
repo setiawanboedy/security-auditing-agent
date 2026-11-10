@@ -3,6 +3,7 @@ import re
 import difflib
 import logging
 import asyncio
+import shutil
 import httpx
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Union
@@ -65,23 +66,45 @@ class SecurityAgentNodes:
         target_branch = state.get("target_branch", "main")
         logger.info(f"[Node 1] Preparing repository: {repo_url} at {work_dir}")
 
-        # Clone repository if work_dir doesn't exist
-        if not os.path.exists(work_dir) and repo_url.startswith(("http://", "https://", "git@")):
+        # Prepare repository in work_dir if it doesn't already exist
+        if not os.path.exists(work_dir):
             os.makedirs(Path(work_dir).parent, exist_ok=True)
-            clone_cmd = ["git", "clone", "--depth", "1", "-b", target_branch, repo_url, work_dir]
-            logger.info(f"Cloning repository: {' '.join(clone_cmd)}")
-            proc = await asyncio.create_subprocess_exec(
-                *clone_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await proc.communicate()
-            if proc.returncode != 0:
-                logger.error(f"Git clone failed: {stderr.decode()}")
-                return {
-                    "detected_vulns": [],
-                    "error_message": f"Failed to clone repository: {stderr.decode()}"
-                }
+            if repo_url.startswith(("http://", "https://", "git@")):
+                clone_cmd = ["git", "clone", "--depth", "1", "-b", target_branch, repo_url, work_dir]
+                logger.info(f"Cloning repository: {' '.join(clone_cmd)}")
+                proc = await asyncio.create_subprocess_exec(
+                    *clone_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE
+                )
+                stdout, stderr = await proc.communicate()
+                if proc.returncode != 0:
+                    logger.error(f"Git clone failed: {stderr.decode()}")
+                    return {
+                        "detected_vulns": [],
+                        "error_message": f"Failed to clone repository: {stderr.decode()}"
+                    }
+            else:
+                # Handle local repository preset directory
+                local_candidates = [
+                    repo_url,
+                    f"/app/{repo_url.lstrip('./')}",
+                    f"/app/workspace/{repo_url.lstrip('./')}",
+                    str(Path.cwd() / repo_url.lstrip('./'))
+                ]
+                copied = False
+                for cand in local_candidates:
+                    if os.path.exists(cand) and os.path.isdir(cand) and cand != work_dir:
+                        logger.info(f"Copying local repository template from {cand} to {work_dir}")
+                        shutil.copytree(cand, work_dir, dirs_exist_ok=True)
+                        copied = True
+                        break
+                if not copied and not os.path.exists(work_dir):
+                    logger.error(f"Target repository path not found: {repo_url}")
+                    return {
+                        "detected_vulns": [],
+                        "error_message": f"Target repository path not found: {repo_url}"
+                    }
 
         detected: List[VulnerabilityItem] = []
 
