@@ -81,7 +81,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./workspace:/app/workspace
-      - ${HOME:-~}/.gemini:/root/.gemini:ro
+      - ${HOME:-~}/.gemini:/root/.gemini
     ports:
       - "8000:8000"
     depends_on:
@@ -145,7 +145,7 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change_this_secure_password}
       - POSTGRES_DB=${POSTGRES_DB:-security_bot}
     volumes:
-      - ./pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql/data
     networks:
       - internal-network
     healthcheck:
@@ -159,7 +159,7 @@ services:
     container_name: redis-queue
     restart: unless-stopped
     volumes:
-      - ./redisdata:/data
+      - redisdata:/data
     networks:
       - internal-network
     healthcheck:
@@ -173,3 +173,7 @@ networks:
     driver: bridge
   internal-network:
     driver: bridge
+
+volumes:
+  pgdata:
+  redisdata:

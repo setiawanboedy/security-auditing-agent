@@ -29,6 +29,9 @@ RUN install -m 0755 -d /etc/apt/keyrings \
 # Install Trivy CLI
 RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
 
+# Install Antigravity CLI (agy)
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin
+
 # Install Semgrep CLI and Python project dependencies
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -U pip setuptools wheel \
