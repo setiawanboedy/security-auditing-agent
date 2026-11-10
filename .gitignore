@@ -58,3 +58,7 @@ letsencrypt/
 .coverage
 htmlcov/
 
+# Sample target applications (independent git repositories)
+sample-vulnerable-app/
+sample-vulnerable-nextjs/
+

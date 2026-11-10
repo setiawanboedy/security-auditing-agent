@@ -1,0 +1,40 @@
+name: Continuous Integration
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+
+jobs:
+  test-agent-core:
+    name: Run Unit Tests & Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv and Dependencies
+        run: |
+          pip install --upgrade pip
+          pip install uv
+          uv pip install --system -r agent-core/requirements.txt pytest-asyncio pytest
+
+      - name: Run Pytest Suite
+        run: |
+          python -m pytest tests/ -v
+
+      - name: Validate Docker Compose Configuration
+        run: |
+          docker compose config
+
+      - name: Test Sample Applications
+        run: |
+          node --test sample-vulnerable-app/test/*.test.js
+          node --test sample-vulnerable-nextjs/test/*.test.js
