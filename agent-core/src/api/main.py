@@ -8,6 +8,7 @@ from ..schemas.state import SecurityAgentState, VulnerabilityItem
 from ..graph.nodes import SecurityAgentNodes
 from ..graph.workflow import create_security_agent_graph
 from ..config import settings
+from .terminal import terminal_router
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +17,9 @@ app = FastAPI(
     version="0.1.0",
     description="LangGraph-powered Autonomous Security Auditing & Auto-Remediation Bot"
 )
+
+# Include Web Terminal router
+app.include_router(terminal_router)
 
 # In-memory store for active runs (mirrored to PostgreSQL in production)
 RUNS_STORE: Dict[str, Dict[str, Any]] = {}
