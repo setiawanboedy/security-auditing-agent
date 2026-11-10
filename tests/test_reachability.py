@@ -47,3 +47,4 @@ async def test_reachability_evaluates_semgrep_directly():
     is_reachable = await analyzer.evaluate_vulnerability("/mock/dir", semgrep_vuln)
     assert is_reachable is True
     assert semgrep_vuln.is_reachable is True
+

@@ -46,3 +46,4 @@ class SecurityAgentState(BaseModel):
     human_approved: bool = False
     pr_url: Optional[str] = None
     error_message: Optional[str] = None
+

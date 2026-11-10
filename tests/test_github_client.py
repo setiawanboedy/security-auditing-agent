@@ -46,3 +46,4 @@ def test_format_pr_body_sast():
     assert "semgrep.sql-injection" in body
     assert "routes/users.js" in body
     assert "CRITICAL" in body
+

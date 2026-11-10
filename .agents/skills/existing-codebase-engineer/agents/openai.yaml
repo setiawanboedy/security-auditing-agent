@@ -1,0 +1,4 @@
+interface:
+  display_name: "Existing Codebase Engineer"
+  short_description: "Clean changes that follow local repository patterns"
+  default_prompt: "Use $existing-codebase-engineer to inspect local patterns, implement the smallest coherent change, and validate it."

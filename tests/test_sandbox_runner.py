@@ -38,3 +38,4 @@ def test_sandbox_detects_go_project():
 
         assert "golang" in image
         assert cmd == ["go", "test", "./..."]
+

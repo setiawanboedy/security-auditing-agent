@@ -15,3 +15,4 @@ class BaseScanner(ABC):
     async def scan(self, target_dir: str) -> List[VulnerabilityItem]:
         """Execute scanner CLI against the target directory and return parsed findings."""
         pass
+

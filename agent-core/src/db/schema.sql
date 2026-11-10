@@ -42,3 +42,4 @@ CREATE TABLE IF NOT EXISTS patch_history (
     test_output TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+

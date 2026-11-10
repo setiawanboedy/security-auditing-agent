@@ -1,9 +1,15 @@
+import uuid
+import logging
+from typing import Dict, Any, Optional, List
 from fastapi import FastAPI, BackgroundTasks, HTTPException
-from pydantic import BaseModel
-from typing import Dict, Any, Optional
+from pydantic import BaseModel, Field
 
-from ..schemas.state import SecurityAgentState
+from ..schemas.state import SecurityAgentState, VulnerabilityItem
+from ..graph.nodes import SecurityAgentNodes
+from ..graph.workflow import create_security_agent_graph
 from ..config import settings
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="Autonomous Security Auditing Agent Core",
@@ -11,11 +17,49 @@ app = FastAPI(
     description="LangGraph-powered Autonomous Security Auditing & Auto-Remediation Bot"
 )
 
+# In-memory store for active runs (mirrored to PostgreSQL in production)
+RUNS_STORE: Dict[str, Dict[str, Any]] = {}
+
+# Initialize compiled LangGraph workflow
+nodes = SecurityAgentNodes()
+agent_graph = create_security_agent_graph(nodes)
+
 
 class ScanTriggerRequest(BaseModel):
     repo_url: str
     target_branch: Optional[str] = "main"
     work_dir: Optional[str] = None
+
+
+class ApprovalCallbackRequest(BaseModel):
+    run_id: str
+    vuln_id: str
+    approved: bool = True
+    feedback: Optional[str] = None
+
+
+async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState):
+    """Background task executing the LangGraph pipeline."""
+    try:
+        RUNS_STORE[run_id]["status"] = "RUNNING"
+        RUNS_STORE[run_id]["stage"] = "scanning_and_triaging"
+
+        # Invoke LangGraph
+        result = await agent_graph.ainvoke(initial_state)
+
+        # Update store with final state results
+        final_state = result if isinstance(result, dict) else result.model_dump()
+        RUNS_STORE[run_id]["status"] = "COMPLETED"
+        RUNS_STORE[run_id]["state"] = final_state
+        RUNS_STORE[run_id]["detected_vulns"] = final_state.get("detected_vulns", [])
+        RUNS_STORE[run_id]["is_verified"] = final_state.get("is_verified", False)
+        RUNS_STORE[run_id]["pr_url"] = final_state.get("pr_url")
+
+        logger.info(f"Pipeline run {run_id} finished. PR URL: {final_state.get('pr_url')}")
+    except Exception as e:
+        logger.error(f"Pipeline run {run_id} encountered an error: {e}")
+        RUNS_STORE[run_id]["status"] = "FAILED"
+        RUNS_STORE[run_id]["error"] = str(e)
 
 
 @app.get("/health")
@@ -30,10 +74,10 @@ async def health_check() -> Dict[str, Any]:
 @app.post("/scan/dispatch")
 async def dispatch_scan(request: ScanTriggerRequest, background_tasks: BackgroundTasks) -> Dict[str, Any]:
     """Endpoint triggered by n8n or Webhook to start an autonomous audit run."""
+    run_id = f"run-{uuid.uuid4().hex[:8]}"
     repo_name = request.repo_url.rstrip("/").split("/")[-1].replace(".git", "")
     work_dir = request.work_dir or f"{settings.workspace_path}/{repo_name}"
 
-    # Initialize State
     initial_state = SecurityAgentState(
         repo_url=request.repo_url,
         repo_name=repo_name,
@@ -41,10 +85,60 @@ async def dispatch_scan(request: ScanTriggerRequest, background_tasks: Backgroun
         work_dir=work_dir
     )
 
-    # Note: State machine execution will be attached in Fase 2
-    return {
-        "status": "dispatched",
+    RUNS_STORE[run_id] = {
+        "run_id": run_id,
         "repo_name": repo_name,
-        "work_dir": work_dir,
-        "message": "Scan job successfully queued."
+        "repo_url": request.repo_url,
+        "status": "QUEUED",
+        "stage": "initialized",
+        "state": initial_state.model_dump()
     }
+
+    # Dispatch to background task execution
+    background_tasks.add_task(execute_agent_pipeline, run_id, initial_state)
+
+    return {
+        "run_id": run_id,
+        "status": "QUEUED",
+        "repo_name": repo_name,
+        "message": f"Scan job {run_id} queued for execution."
+    }
+
+
+@app.get("/scan/status/{run_id}")
+async def get_scan_status(run_id: str) -> Dict[str, Any]:
+    """Check progress, status, and results of a scan run."""
+    if run_id not in RUNS_STORE:
+        raise HTTPException(status_code=404, detail="Scan run not found.")
+    return RUNS_STORE[run_id]
+
+
+@app.post("/remediate/callback")
+async def handle_human_callback(request: ApprovalCallbackRequest) -> Dict[str, Any]:
+    """Callback endpoint for n8n when a human clicks Approve or Reject on Telegram/Slack."""
+    run_id = request.run_id
+    if run_id not in RUNS_STORE:
+        raise HTTPException(status_code=404, detail="Scan run not found.")
+
+    run_data = RUNS_STORE[run_id]
+    current_state_dict = run_data.get("state", {})
+    current_state_dict["human_approved"] = request.approved
+
+    if request.approved:
+        # Deliver PR
+        current_state = SecurityAgentState(**current_state_dict)
+        delivery_res = await nodes.pr_delivery_node(current_state_dict)
+        pr_url = delivery_res.get("pr_url")
+        run_data["pr_url"] = pr_url
+        run_data["status"] = "PR_CREATED"
+        return {
+            "status": "approved",
+            "message": "Human approval granted. Pull Request submitted.",
+            "pr_url": pr_url
+        }
+    else:
+        run_data["status"] = "REJECTED"
+        return {
+            "status": "rejected",
+            "message": f"Remediation rejected by human reviewer. Reason: {request.feedback or 'None'}"
+        }

@@ -44,3 +44,4 @@ general_settings:
   master_key: "os.environ/LITELLM_MASTER_KEY"
   max_budget: 5.0  # Daily budget limit in USD to prevent runaway loops
   budget_duration: "1d"
+

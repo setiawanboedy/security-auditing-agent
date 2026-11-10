@@ -100,3 +100,4 @@ class TrivyScanner(BaseScanner):
                 raise RuntimeError(f"Trivy execution error: {err_msg}")
 
         return self.parse_report(stdout.decode())
+

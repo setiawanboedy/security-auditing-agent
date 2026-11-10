@@ -82,3 +82,4 @@ class VulnerabilityRepository:
         """
         async with self.pool.acquire() as conn:
             return await conn.fetchval(query, repo_name, vuln_id)
+

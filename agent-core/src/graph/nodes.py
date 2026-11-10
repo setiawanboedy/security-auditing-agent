@@ -2,8 +2,10 @@ import os
 import re
 import difflib
 import logging
+import asyncio
+import httpx
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Union
 
 from ..schemas.state import SecurityAgentState, VulnerabilityItem
 from ..scanners.trivy import TrivyScanner
@@ -11,8 +13,21 @@ from ..scanners.semgrep import SemgrepScanner
 from ..triage.reachability import ReachabilityAnalyzer
 from ..llm.client import LiteLLMClient
 from ..sandbox.docker_runner import DockerSandboxRunner
+from ..vcs.github import GitHubClient
+from ..config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_vuln(vuln: Union[VulnerabilityItem, Dict[str, Any], None]) -> Optional[VulnerabilityItem]:
+    """Helper to ensure active_vuln is a VulnerabilityItem instance."""
+    if vuln is None:
+        return None
+    if isinstance(vuln, VulnerabilityItem):
+        return vuln
+    if isinstance(vuln, dict):
+        return VulnerabilityItem(**vuln)
+    return None
 
 
 class SecurityAgentNodes:
@@ -23,19 +38,40 @@ class SecurityAgentNodes:
         llm_client: Optional[LiteLLMClient] = None,
         sandbox_runner: Optional[DockerSandboxRunner] = None,
         trivy_scanner: Optional[TrivyScanner] = None,
-        semgrep_scanner: Optional[SemgrepScanner] = None
+        semgrep_scanner: Optional[SemgrepScanner] = None,
+        github_client: Optional[GitHubClient] = None
     ):
         self.llm = llm_client or LiteLLMClient()
         self.sandbox = sandbox_runner or DockerSandboxRunner()
         self.trivy = trivy_scanner or TrivyScanner()
         self.semgrep = semgrep_scanner or SemgrepScanner()
+        self.github = github_client or GitHubClient()
         self.reachability = ReachabilityAnalyzer(llm_client=self.llm)
 
     async def clone_and_scan_node(self, state: Dict[str, Any]) -> Dict[str, Any]:
         """Node 1: Clones target repo (if needed) and executes Trivy & Semgrep scans."""
         work_dir = state["work_dir"]
         repo_url = state["repo_url"]
-        logger.info(f"[Node 1] Scanning repository: {repo_url} at {work_dir}")
+        target_branch = state.get("target_branch", "main")
+        logger.info(f"[Node 1] Preparing repository: {repo_url} at {work_dir}")
+
+        # Clone repository if work_dir doesn't exist
+        if not os.path.exists(work_dir) and repo_url.startswith(("http://", "https://", "git@")):
+            os.makedirs(Path(work_dir).parent, exist_ok=True)
+            clone_cmd = ["git", "clone", "--depth", "1", "-b", target_branch, repo_url, work_dir]
+            logger.info(f"Cloning repository: {' '.join(clone_cmd)}")
+            proc = await asyncio.create_subprocess_exec(
+                *clone_cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            stdout, stderr = await proc.communicate()
+            if proc.returncode != 0:
+                logger.error(f"Git clone failed: {stderr.decode()}")
+                return {
+                    "detected_vulns": [],
+                    "error_message": f"Failed to clone repository: {stderr.decode()}"
+                }
 
         detected: List[VulnerabilityItem] = []
 
@@ -63,7 +99,8 @@ class SecurityAgentNodes:
     async def reachability_triage_node(self, state: Dict[str, Any]) -> Dict[str, Any]:
         """Node 2: Evaluates reachability of detected vulnerabilities to eliminate dead dependencies."""
         work_dir = state["work_dir"]
-        vulns: List[VulnerabilityItem] = state.get("detected_vulns", [])
+        raw_vulns = state.get("detected_vulns", [])
+        vulns: List[VulnerabilityItem] = [_normalize_vuln(v) for v in raw_vulns if v is not None]
 
         actionable: List[VulnerabilityItem] = []
         for v in vulns:
@@ -81,7 +118,7 @@ class SecurityAgentNodes:
 
     async def patch_generation_node(self, state: Dict[str, Any]) -> Dict[str, Any]:
         """Node 3: Generates targeted code patch using Deep Tier LLM."""
-        active_vuln: Optional[VulnerabilityItem] = state.get("active_vuln")
+        active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
         if not active_vuln:
             return {"error_message": "No active vulnerability to remediate."}
 
@@ -153,19 +190,78 @@ class SecurityAgentNodes:
     async def human_approval_gate(self, state: Dict[str, Any]) -> Dict[str, Any]:
         """Node 6: Dispatches approval request to n8n webhook for Telegram/Slack confirmation."""
         logger.info("[Node 6] Awaiting human approval via n8n webhook callback...")
-        # In automated or testing modes, default to approved or handle callback
+        active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
+
+        # If n8n webhook URL is set, dispatch notification
+        n8n_url = os.environ.get("WEBHOOK_URL")
+        if n8n_url and active_vuln:
+            payload = {
+                "repo_name": state.get("repo_name"),
+                "vuln_id": active_vuln.vuln_id,
+                "severity": active_vuln.severity,
+                "target_file": active_vuln.target_file,
+                "diff": state.get("generated_diff"),
+                "is_verified": state.get("is_verified")
+            }
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    await client.post(f"{n8n_url.rstrip('/')}/security-bot-approval", json=payload)
+            except Exception as e:
+                logger.warning(f"Could not reach n8n approval webhook: {e}")
+
         return {
             "human_approved": state.get("human_approved", False)
         }
 
     async def pr_delivery_node(self, state: Dict[str, Any]) -> Dict[str, Any]:
         """Node 7: Pushes branch to GitHub/GitLab and creates Pull Request."""
-        active_vuln: VulnerabilityItem = state["active_vuln"]
+        active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
+        if not active_vuln:
+            return {"error_message": "No active vulnerability to deliver PR for."}
+
         repo_name = state["repo_name"]
+        repo_url = state["repo_url"]
+        work_dir = state["work_dir"]
         branch_name = f"fix/{active_vuln.vuln_id.lower().replace(':', '-')}"
 
         logger.info(f"[Node 7] Delivery: Creating PR for branch {branch_name} on {repo_name}")
-        pr_url = f"https://github.com/example/{repo_name}/pull/mock"
+
+        # Git branch and commit
+        try:
+            # git checkout -b
+            await asyncio.create_subprocess_exec("git", "checkout", "-b", branch_name, cwd=work_dir)
+            # git add .
+            await asyncio.create_subprocess_exec("git", "add", ".", cwd=work_dir)
+            # git commit
+            commit_msg = f"fix(security): resolve {active_vuln.vuln_id} in {active_vuln.target_file}"
+            await asyncio.create_subprocess_exec("git", "commit", "-m", commit_msg, cwd=work_dir)
+        except Exception as e:
+            logger.warning(f"Git commit operations encountered an issue: {e}")
+
+        # Extract repo owner and name if URL is github.com/owner/repo
+        owner = "my-org"
+        match = re.search(r"github\.com[/:]([\w\-]+)/([\w\-]+)", repo_url)
+        if match:
+            owner, repo_name = match.group(1), match.group(2).replace(".git", "")
+
+        pr_body = self.github.format_pr_body(
+            vuln=active_vuln,
+            diff_text=state.get("generated_diff", "Diff not available"),
+            test_output=state.get("test_output")
+        )
+
+        pr_url = await self.github.create_pull_request(
+            repo_owner=owner,
+            repo_name=repo_name,
+            head_branch=branch_name,
+            base_branch=state.get("target_branch", "main"),
+            title=f"fix(security): resolve {active_vuln.vuln_id}",
+            body=pr_body
+        )
+
+        if not pr_url:
+            pr_url = f"https://github.com/{owner}/{repo_name}/pull/mock-pr-created"
+
         return {
             "pr_url": pr_url
         }

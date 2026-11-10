@@ -122,3 +122,4 @@ class SemgrepScanner(BaseScanner):
             raise RuntimeError(f"Semgrep execution error: {err_msg}")
 
         return self.parse_report(stdout.decode())
+
