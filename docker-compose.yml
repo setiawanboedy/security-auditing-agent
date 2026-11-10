@@ -119,8 +119,12 @@ services:
     networks:
       - internal-network
 
-  # --- Local Open-Source LLM Service (Ollama) ---
+  # --- Optional Local Open-Source LLM Service (Ollama) ---
+  # Disabled by default to save 3.4GB download when using AGY / Cloud LLM.
+  # To enable Ollama: docker compose --profile ollama up -d
   ollama:
+    profiles:
+      - ollama
     image: ollama/ollama:latest
     container_name: ollama-local
     restart: unless-stopped
