@@ -9,6 +9,7 @@ from ..graph.nodes import SecurityAgentNodes
 from ..graph.workflow import create_security_agent_graph
 from ..config import settings
 from .terminal import terminal_router
+from .dashboard import dashboard_router
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,8 @@ app = FastAPI(
     description="LangGraph-powered Autonomous Security Auditing & Auto-Remediation Bot"
 )
 
-# Include Web Terminal router
+# Include Dashboard & Web Terminal routers
+app.include_router(dashboard_router)
 app.include_router(terminal_router)
 
 # In-memory store for active runs (mirrored to PostgreSQL in production)

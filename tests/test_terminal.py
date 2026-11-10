@@ -12,3 +12,4 @@ def test_terminal_page_renders_html():
     assert "AGY Web Terminal" in response.text
     assert "Launch AGY Login" in response.text
     assert "text/html" in response.headers["content-type"]
+
