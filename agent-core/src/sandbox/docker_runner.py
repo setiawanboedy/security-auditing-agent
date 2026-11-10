@@ -1,0 +1,114 @@
+import asyncio
+import logging
+import os
+from pathlib import Path
+from typing import NamedTuple, Optional
+from ..config import settings
+
+logger = logging.getLogger(__name__)
+
+
+class TestRunResult(NamedTuple):
+    passed: bool
+    exit_code: int
+    stdout: str
+    stderr: str
+
+
+class DockerSandboxRunner:
+    """Executes target repository unit tests inside an isolated ephemeral Docker container."""
+
+    def __init__(
+        self,
+        memory_limit: str = "1024m",
+        cpu_limit: float = 1.5,
+        pids_limit: int = 100,
+        timeout_seconds: int = 120
+    ):
+        self.memory_limit = memory_limit
+        self.cpu_limit = cpu_limit
+        self.pids_limit = pids_limit
+        self.timeout_seconds = timeout_seconds
+
+    def detect_runner_image_and_command(self, repo_dir: str) -> tuple[str, list[str]]:
+        """Detect the appropriate Docker image and test command for the project."""
+        p = Path(repo_dir)
+
+        if (p / "package.json").exists():
+            return "node:20-alpine", ["npm", "test"]
+        elif (p / "pyproject.toml").exists() or (p / "requirements.txt").exists():
+            return "python:3.11-slim", ["pytest"]
+        elif (p / "go.mod").exists():
+            return "golang:1.22-alpine", ["go", "test", "./..."]
+        elif (p / "Cargo.toml").exists():
+            return "rust:1.75-alpine", ["cargo", "test"]
+
+        # Default fallback
+        return "alpine:latest", ["sh", "-c", "echo 'No test configuration detected' && exit 0"]
+
+    async def run_tests(
+        self,
+        repo_dir: str,
+        custom_image: Optional[str] = None,
+        custom_command: Optional[list[str]] = None
+    ) -> TestRunResult:
+        """Run unit tests inside ephemeral Docker container with network disabled."""
+        image, cmd = self.detect_runner_image_and_command(repo_dir)
+        if custom_image:
+            image = custom_image
+        if custom_command:
+            cmd = custom_command
+
+        abs_repo_dir = os.path.abspath(repo_dir)
+
+        docker_args = [
+            "docker", "run", "--rm",
+            "--network", "none",
+            "--memory", self.memory_limit,
+            f"--cpus={self.cpu_limit}",
+            f"--pids-limit={self.pids_limit}",
+            "--tmpfs", "/tmp",
+            "-v", f"{abs_repo_dir}:/app:rw",
+            "-w", "/app",
+            image
+        ] + cmd
+
+        logger.info(f"Running sandbox test: {' '.join(docker_args)}")
+
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *docker_args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                process.communicate(),
+                timeout=self.timeout_seconds
+            )
+            stdout = stdout_bytes.decode(errors="replace")
+            stderr = stderr_bytes.decode(errors="replace")
+            exit_code = process.returncode or 0
+            passed = (exit_code == 0)
+
+            return TestRunResult(
+                passed=passed,
+                exit_code=exit_code,
+                stdout=stdout,
+                stderr=stderr
+            )
+        except asyncio.TimeoutError:
+            logger.error(f"Sandbox test timed out after {self.timeout_seconds}s")
+            return TestRunResult(
+                passed=False,
+                exit_code=124,
+                stdout="",
+                stderr=f"Test execution timed out after {self.timeout_seconds} seconds."
+            )
+        except Exception as e:
+            logger.error(f"Failed to execute sandbox container: {e}")
+            return TestRunResult(
+                passed=False,
+                exit_code=1,
+                stdout="",
+                stderr=str(e)
+            )

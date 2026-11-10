@@ -1,0 +1,84 @@
+import logging
+from typing import Optional, List, Dict, Any
+from ..schemas.state import VulnerabilityItem
+
+logger = logging.getLogger(__name__)
+
+
+class VulnerabilityRepository:
+    """Handles persistence of scan runs, findings, and patch attempts to PostgreSQL."""
+
+    def __init__(self, pool=None):
+        self.pool = pool
+
+    async def record_scan_run(self, repo_url: str, repo_name: str, target_branch: str) -> Optional[int]:
+        if not self.pool:
+            logger.warning("Database pool not configured. Skipping scan run persistence.")
+            return None
+
+        query = """
+        INSERT INTO scan_runs (repo_url, repo_name, target_branch, status)
+        VALUES ($1, $2, $3, 'SCANNING')
+        RETURNING id;
+        """
+        async with self.pool.acquire() as conn:
+            return await conn.fetchval(query, repo_url, repo_name, target_branch)
+
+    async def update_scan_status(self, run_id: int, status: str, error_message: Optional[str] = None):
+        if not self.pool or not run_id:
+            return
+
+        query = """
+        UPDATE scan_runs
+        SET status = $2, error_message = $3, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1;
+        """
+        async with self.pool.acquire() as conn:
+            await conn.execute(query, run_id, status, error_message)
+
+    async def save_vulnerabilities(self, run_id: int, items: List[VulnerabilityItem]):
+        if not self.pool or not run_id or not items:
+            return
+
+        query = """
+        INSERT INTO vulnerabilities (
+            scan_run_id, vuln_id, source, severity, target_file,
+            description, package_name, installed_version, fixed_version,
+            line_start, line_end, code_snippet, is_reachable
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        ON CONFLICT (scan_run_id, vuln_id, target_file) DO NOTHING;
+        """
+        async with self.pool.acquire() as conn:
+            for item in items:
+                await conn.execute(
+                    query,
+                    run_id,
+                    item.vuln_id,
+                    item.source,
+                    item.severity,
+                    item.target_file,
+                    item.description,
+                    item.package_name,
+                    item.installed_version,
+                    item.fixed_version,
+                    item.line_start,
+                    item.line_end,
+                    item.code_snippet,
+                    item.is_reachable
+                )
+
+    async def is_cve_already_resolved(self, repo_name: str, vuln_id: str) -> bool:
+        """Check if this CVE has already been remediated in previous runs for this repo."""
+        if not self.pool:
+            return False
+
+        query = """
+        SELECT EXISTS (
+            SELECT 1 FROM vulnerabilities v
+            JOIN scan_runs r ON v.scan_run_id = r.id
+            WHERE r.repo_name = $1 AND v.vuln_id = $2 AND v.status IN ('PATCHED', 'VERIFIED')
+        );
+        """
+        async with self.pool.acquire() as conn:
+            return await conn.fetchval(query, repo_name, vuln_id)

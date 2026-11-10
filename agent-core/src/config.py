@@ -1,9 +1,11 @@
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
 from typing import Optional
 
 
 class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
     postgres_url: str = Field(default="postgresql://secbot:change_this_secure_password@postgres:5432/security_bot")
     redis_url: str = Field(default="redis://redis:6379/0")
     litellm_endpoint: str = Field(default="http://litellm:4000")
@@ -14,10 +16,6 @@ class Settings(BaseSettings):
     sandbox_memory_limit: str = Field(default="1024m")
     sandbox_cpu_limit: float = Field(default=1.5)
     max_repair_retries: int = Field(default=3)
-
-    class Config:
-        env_file = ".env"
-        extra = "ignore"
 
 
 settings = Settings()

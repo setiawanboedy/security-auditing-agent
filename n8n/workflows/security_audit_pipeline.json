@@ -1,0 +1,108 @@
+{
+  "name": "Autonomous Security Auditing & HITL Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 2 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Daily Nightly Schedule (02:00)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://security-agent-core:8000/scan/dispatch",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"repo_url\": \"https://github.com/my-org/core-backend.git\",\n  \"target_branch\": \"main\"\n}"
+      },
+      "name": "Dispatch Scan to Agent Core",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "path": "security-bot-approval",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Agent Core Webhook Receiver",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [700, 300],
+      "webhookId": "security-bot-approval-webhook"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.body.telegram_chat_id }}",
+        "text": "=🚨 *Security Finding Remediated & Verified*\n\n*Repo:* `{{ $json.body.repo_name }}`\n*Vulnerability:* `{{ $json.body.vuln_id }}` ({{ $json.body.severity }})\n*File:* `{{ $json.body.target_file }}`\n*Sandbox Test:* ✅ PASSED\n\nApprove opening Pull Request?",
+        "additionalFields": {
+          "replyMarkup": "inlineKeyboard",
+          "inlineKeyboard": {
+            "rows": [
+              {
+                "row": {
+                  "buttons": [
+                    {
+                      "text": "✅ Approve & Open PR",
+                      "additionalFields": {
+                        "callback_data": "=APPROVE_{{ $json.body.vuln_id }}"
+                      }
+                    },
+                    {
+                      "text": "❌ Reject",
+                      "additionalFields": {
+                        "callback_data": "=REJECT_{{ $json.body.vuln_id }}"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "name": "Send Telegram Approval Prompt",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [920, 300]
+    }
+  ],
+  "connections": {
+    "Daily Nightly Schedule (02:00)": {
+      "main": [
+        [
+          {
+            "node": "Dispatch Scan to Agent Core",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent Core Webhook Receiver": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Approval Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
