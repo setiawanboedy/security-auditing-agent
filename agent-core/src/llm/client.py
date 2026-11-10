@@ -130,7 +130,7 @@ def create_llm_client():
     """Factory creating LLM client based on configured provider (litellm or agy)."""
     if getattr(settings, "llm_provider", "litellm").lower() == "agy":
         from .agy_client import AgyClient
-        logger.info("Initializing Antigravity (AGY) LLM client adapter.")
-        return AgyClient(cli_path=settings.agy_cli_path)
+        logger.info(f"Initializing Antigravity (AGY) LLM client adapter with model: {settings.agy_model}")
+        return AgyClient(cli_path=settings.agy_cli_path, model=settings.agy_model)
 
     return LiteLLMClient()

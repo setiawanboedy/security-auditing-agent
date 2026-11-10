@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     # LLM Provider selection: "litellm" (cloud / ollama) or "agy" (Antigravity terminal OAuth session)
     llm_provider: str = Field(default="litellm")
     agy_cli_path: str = Field(default="agy")
+    agy_model: str = Field(default="gemini-3.8-flash")
 
     postgres_url: str = Field(default="postgresql://secbot:change_this_secure_password@postgres:5432/security_bot")
     redis_url: str = Field(default="redis://redis:6379/0")

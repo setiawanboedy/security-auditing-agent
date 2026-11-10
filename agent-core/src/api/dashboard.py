@@ -79,15 +79,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     <div class="space-y-3">
                         <div class="flex items-center justify-between text-sm py-1 border-b border-slate-800">
                             <span class="text-slate-400">Provider:</span>
-                            <span class="font-medium text-white" x-text="agyStatus.provider ? agyStatus.provider.toUpperCase() : 'LITELLM'"></span>
+                            <span class="font-medium text-white" x-text="agyStatus.provider ? agyStatus.provider.toUpperCase() : 'AGY'"></span>
                         </div>
                         <div class="flex items-center justify-between text-sm py-1 border-b border-slate-800">
-                            <span class="text-slate-400">Deep Patch Model:</span>
-                            <span class="font-medium text-blue-400">Gemini 2.5 Pro</span>
+                            <span class="text-slate-400">Active Model:</span>
+                            <span class="font-medium text-emerald-400" x-text="agyStatus.model || 'gemini-3.8-flash'">Gemini 3.8 Flash</span>
                         </div>
                         <div class="flex items-center justify-between text-sm py-1 border-b border-slate-800">
-                            <span class="text-slate-400">Fast Triage Model:</span>
-                            <span class="font-medium text-blue-400">Gemini 2.0 Flash</span>
+                            <span class="text-slate-400">Deep Patch Engine:</span>
+                            <span class="font-medium text-blue-400">Autonomous AST Fix</span>
+                        </div>
+                        <div class="flex items-center justify-between text-sm py-1 border-b border-slate-800">
+                            <span class="text-slate-400">Reachability Triage:</span>
+                            <span class="font-medium text-purple-400">AST + LLM Context</span>
                         </div>
                         <div class="flex items-center justify-between text-sm py-1">
                             <span class="text-slate-400">Account:</span>
@@ -372,6 +376,7 @@ async def get_agy_status() -> Dict[str, Any]:
     # If already set in environment
     return {
         "provider": provider,
+        "model": getattr(settings, "agy_model", "gemini-3.8-flash"),
         "connected": is_connected or (provider == "litellm"),
         "account": account_email or ("Terminal AGY Session" if is_connected else None)
     }

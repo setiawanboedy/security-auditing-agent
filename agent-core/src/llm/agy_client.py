@@ -11,27 +11,32 @@ class AgyClient:
     Supports either the `google-antigravity` Python SDK or CLI subprocess execution.
     """
 
-    def __init__(self, cli_path: str = "agy"):
+    def __init__(self, cli_path: str = "agy", model: str = "gemini-3.8-flash"):
         self.cli_path = cli_path
+        self.model = model
         self._sdk_available = False
 
         # Detect if google.antigravity SDK is installed
         try:
             import google.antigravity  # type: ignore # noqa: F401
             self._sdk_available = True
-            logger.info("google-antigravity Python SDK detected.")
+            logger.info(f"google-antigravity Python SDK detected (target model: {self.model}).")
         except ImportError:
             self._sdk_available = False
-            logger.debug("google-antigravity SDK not found. Falling back to CLI subprocess.")
+            logger.debug(f"google-antigravity SDK not found. Falling back to CLI subprocess (model: {self.model}).")
 
     async def _execute_via_sdk(self, prompt: str, system_instructions: Optional[str] = None) -> str:
         """Execute prompt using google.antigravity Python SDK."""
         from google.antigravity import Agent, LocalAgentConfig, CapabilitiesConfig  # type: ignore
 
-        config = LocalAgentConfig(
-            system_instructions=system_instructions or "You are an expert AI security engineering assistant.",
-            capabilities=CapabilitiesConfig()
-        )
+        kwargs: Dict[str, Any] = {
+            "system_instructions": system_instructions or "You are an expert AI security engineering assistant.",
+            "capabilities": CapabilitiesConfig()
+        }
+        if self.model:
+            kwargs["model"] = self.model
+
+        config = LocalAgentConfig(**kwargs)
 
         full_response = []
         async with Agent(config) as agent:
@@ -53,8 +58,11 @@ class AgyClient:
         if system_instructions:
             full_prompt = f"System Instructions: {system_instructions}\n\nTask:\n{prompt}"
 
-        cmd = [self.cli_path, "query", full_prompt]
-        logger.info(f"Dispatching query via AGY CLI: {self.cli_path}")
+        cmd = [self.cli_path, "--print", full_prompt]
+        if self.model:
+            cmd.extend(["--model", self.model])
+
+        logger.info(f"Dispatching query via AGY CLI: {self.cli_path} (model: {self.model})")
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,

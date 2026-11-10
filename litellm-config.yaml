@@ -1,5 +1,10 @@
 model_list:
   # --- Tier 1: Deep Reasoning (Patch Generation & Reflection) ---
+  - model_name: gemini-3.8-flash
+    litellm_params:
+      model: gemini/gemini-3.8-flash
+      api_key: "os.environ/GEMINI_API_KEY"
+
   - model_name: patch-model
     litellm_params:
       model: anthropic/claude-3-5-sonnet-20241022

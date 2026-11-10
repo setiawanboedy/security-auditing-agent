@@ -24,6 +24,8 @@ def test_get_agy_status():
     data = response.json()
     assert "provider" in data
     assert "connected" in data
+    assert "model" in data
+    assert data["model"] == "gemini-3.8-flash"
 
 
 def test_start_agy_auth():

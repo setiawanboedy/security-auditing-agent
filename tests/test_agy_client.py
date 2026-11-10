@@ -60,6 +60,31 @@ async def test_agy_client_cli_missing_raises_error():
     assert "not found in PATH" in str(exc.value)
 
 
+@pytest.mark.asyncio
+async def test_agy_client_cli_command_args():
+    client = AgyClient(cli_path="agy", model="gemini-3.8-flash")
+    client._sdk_available = False
+
+    with patch("shutil.which", return_value="/usr/local/bin/agy"), \
+         patch("asyncio.create_subprocess_exec") as mock_exec:
+        
+        mock_proc = AsyncMock()
+        mock_proc.communicate.return_value = (b"Patch generated successfully", b"")
+        mock_proc.returncode = 0
+        mock_exec.return_value = mock_proc
+
+        result = await client._execute_via_cli("Hello", system_instructions="Be concise")
+
+        assert result == "Patch generated successfully"
+        mock_exec.assert_called_once()
+        args = mock_exec.call_args[0]
+        assert args[0] == "agy"
+        assert args[1] == "--print"
+        assert "System Instructions: Be concise" in args[2]
+        assert args[3] == "--model"
+        assert args[4] == "gemini-3.8-flash"
+
+
 def test_create_llm_client_factory():
     # Test litellm default
     settings.llm_provider = "litellm"
@@ -68,8 +93,10 @@ def test_create_llm_client_factory():
 
     # Test agy provider
     settings.llm_provider = "agy"
+    settings.agy_model = "gemini-3.8-flash"
     client_agy = create_llm_client()
     assert isinstance(client_agy, AgyClient)
+    assert client_agy.model == "gemini-3.8-flash"
 
     # Reset
     settings.llm_provider = "litellm"

@@ -62,3 +62,4 @@ htmlcov/
 sample-vulnerable-app/
 sample-vulnerable-nextjs/
 
+.playwright-mcp/
