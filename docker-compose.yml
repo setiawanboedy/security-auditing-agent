@@ -50,6 +50,8 @@ services:
       - postgres
     volumes:
       - ./n8n_data:/home/node/.n8n
+    ports:
+      - "5678:5678"
     networks:
       - internal-network
       - edge-network
@@ -80,6 +82,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./workspace:/app/workspace
       - ${HOME:-~}/.gemini:/root/.gemini:ro
+    ports:
+      - "8000:8000"
     depends_on:
       - postgres
       - redis
