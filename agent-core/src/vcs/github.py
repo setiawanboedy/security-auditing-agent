@@ -12,8 +12,12 @@ class GitHubClient:
     """Interacts with GitHub REST API to create branches, push patches, and open Pull Requests."""
 
     def __init__(self, token: Optional[str] = None):
-        self.token = token or settings.github_token
+        self._explicit_token = token
         self.base_url = "https://api.github.com"
+
+    @property
+    def token(self) -> Optional[str]:
+        return self._explicit_token or getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
 
     def _get_headers(self) -> Dict[str, str]:
         headers = {
@@ -96,13 +100,23 @@ class GitHubClient:
         async with httpx.AsyncClient(timeout=30.0) as client:
             try:
                 response = await client.post(url, json=payload, headers=self._get_headers())
-                response.raise_for_status()
-                data = response.json()
-                pr_url = data.get("html_url")
-                logger.info(f"Successfully created Pull Request: {pr_url}")
-                return pr_url
-            except httpx.HTTPStatusError as e:
-                logger.error(f"GitHub API error ({e.response.status_code}): {e.response.text}")
+                if response.status_code in (200, 201):
+                    data = response.json()
+                    pr_url = data.get("html_url")
+                    logger.info(f"Successfully created Pull Request: {pr_url}")
+                    return pr_url
+                elif response.status_code == 422:
+                    logger.warning(f"GitHub PR creation 422: {response.text}")
+                    # Try to find existing PR for this head branch
+                    find_url = f"{self.base_url}/repos/{repo_owner}/{repo_name}/pulls?head={repo_owner}:{head_branch}&state=open"
+                    find_res = await client.get(find_url, headers=self._get_headers())
+                    if find_res.status_code == 200:
+                        prs = find_res.json()
+                        if prs and len(prs) > 0:
+                            existing_url = prs[0].get("html_url")
+                            logger.info(f"Found existing Pull Request: {existing_url}")
+                            return existing_url
+                logger.error(f"GitHub API error ({response.status_code}): {response.text}")
                 return None
             except Exception as e:
                 logger.error(f"Failed to create Pull Request: {e}")

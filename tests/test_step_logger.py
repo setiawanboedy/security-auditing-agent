@@ -49,3 +49,4 @@ def test_step_logger_workflow_progression():
     step2 = store[run_id]["steps"][1]
     assert step2["status"] == "failed"
     assert any("[ERROR]" in l for l in step2["logs"])
+

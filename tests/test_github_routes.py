@@ -27,3 +27,4 @@ def test_github_repos_endpoint():
     response = client.get("/api/github/repos")
     assert response.status_code == 200
     assert isinstance(response.json(), list)
+

@@ -85,17 +85,24 @@ class SecurityAgentNodes:
         logger.info(f"[Node 1] Preparing repository: {repo_url} at {work_dir}")
 
         # Ensure fresh work_dir for clean scan
-        if os.path.exists(work_dir) and not repo_url.startswith(("http://", "https://", "git@")):
+        if os.path.exists(work_dir):
             shutil.rmtree(work_dir, ignore_errors=True)
 
         # Prepare repository in work_dir
         if not os.path.exists(work_dir):
             os.makedirs(Path(work_dir).parent, exist_ok=True)
             if repo_url.startswith(("http://", "https://", "git@")):
-                clone_cmd = ["git", "clone", "--depth", "1", "-b", target_branch, repo_url, work_dir]
-                logger.info(f"Cloning repository: {' '.join(clone_cmd)}")
+                token = getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
+                clone_target_url = repo_url
+                match = re.search(r"github\.com[/:]([\w\-]+)/([\w\-]+)", repo_url)
+                if match and token:
+                    c_owner, c_repo = match.group(1), match.group(2).replace(".git", "")
+                    clone_target_url = f"https://x-access-token:{token}@github.com/{c_owner}/{c_repo}.git"
+
+                clone_cmd = ["git", "clone", "--depth", "1", "-b", target_branch, clone_target_url, work_dir]
+                logger.info(f"Cloning repository: git clone --depth 1 -b {target_branch} [TARGET] {work_dir}")
                 if step_logger:
-                    step_logger.log("clone_and_scan", f"Running: git clone --depth 1 -b {target_branch} {repo_url}")
+                    step_logger.log("clone_and_scan", f"Cloning repository from GitHub (branch: {target_branch})...")
                 proc = await asyncio.create_subprocess_exec(
                     *clone_cmd,
                     stdout=asyncio.subprocess.PIPE,
@@ -389,37 +396,81 @@ class SecurityAgentNodes:
         repo_name = state["repo_name"]
         repo_url = state["repo_url"]
         work_dir = state["work_dir"]
-        branch_name = f"fix/{active_vuln.vuln_id.lower().replace(':', '-')}"
+        clean_id = re.sub(r"[^a-zA-Z0-9_\-]", "-", active_vuln.vuln_id.lower())
+        branch_name = f"fix/{clean_id}"
 
         if step_logger:
             step_logger.start_step(
                 "pr_delivery",
-                f"Preparing Git branch '{branch_name}' and drafting Pull Request for {repo_name}..."
+                f"Preparing Git branch '{branch_name}' and creating Pull Request on {repo_name}..."
             )
 
         logger.info(f"[Node 7] Delivery: Creating PR for branch {branch_name} on {repo_name}")
 
-        # Git branch and commit
-        try:
-            # git checkout -b
-            await asyncio.create_subprocess_exec("git", "checkout", "-b", branch_name, cwd=work_dir)
-            # git add .
-            await asyncio.create_subprocess_exec("git", "add", ".", cwd=work_dir)
-            # git commit
-            commit_msg = f"fix(security): resolve {active_vuln.vuln_id} in {active_vuln.target_file}"
-            await asyncio.create_subprocess_exec("git", "commit", "-m", commit_msg, cwd=work_dir)
-            if step_logger:
+        # Helper to execute git command safely and synchronously
+        async def run_git_cmd(args: List[str], error_prefix: str) -> bool:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *args,
+                    cwd=work_dir,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE
+                )
+                stdout, stderr = await proc.communicate()
+                if proc.returncode != 0:
+                    err = stderr.decode().strip()
+                    logger.warning(f"{error_prefix}: {err}")
+                    return False
+                return True
+            except Exception as e:
+                logger.warning(f"{error_prefix} exception: {e}")
+                return False
+
+        # Remove stale .git/index.lock if present
+        lock_path = Path(work_dir) / ".git" / "index.lock"
+        if lock_path.exists():
+            try:
+                lock_path.unlink()
+            except Exception:
+                pass
+
+        # Configure git bot user identity
+        await run_git_cmd(["git", "config", "user.name", "Autonomous Security Bot"], "Git config name")
+        await run_git_cmd(["git", "config", "user.email", "bot@antigravity.security"], "Git config email")
+
+        # Checkout branch (-B resets branch cleanly if already existing)
+        await run_git_cmd(["git", "checkout", "-B", branch_name], "Git checkout")
+        # Stage all changes
+        await run_git_cmd(["git", "add", "-A"], "Git add")
+        # Commit
+        commit_msg = f"fix(security): resolve {active_vuln.vuln_id} in {active_vuln.target_file}"
+        committed = await run_git_cmd(["git", "commit", "-m", commit_msg], "Git commit")
+        if step_logger:
+            if committed:
                 step_logger.log("pr_delivery", f"Committed verified remediation: {commit_msg}")
-        except Exception as e:
-            logger.warning(f"Git commit operations encountered an issue: {e}")
-            if step_logger:
-                step_logger.log("pr_delivery", f"Git notice: {e}", level="WARN")
+            else:
+                step_logger.log("pr_delivery", "Git commit skipped (no changes or already committed).")
 
         # Extract repo owner and name if URL is github.com/owner/repo
         owner = "my-org"
         match = re.search(r"github\.com[/:]([\w\-]+)/([\w\-]+)", repo_url)
         if match:
             owner, repo_name = match.group(1), match.group(2).replace(".git", "")
+
+        token = getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
+
+        # Push branch to GitHub remote
+        if repo_url.startswith(("http://", "https://", "git@")) and token:
+            auth_push_url = f"https://x-access-token:{token}@github.com/{owner}/{repo_name}.git"
+            if step_logger:
+                step_logger.log("pr_delivery", f"Pushing branch '{branch_name}' to GitHub remote...")
+            push_ok = await run_git_cmd(["git", "push", "-u", auth_push_url, branch_name, "--force"], "Git push")
+            if push_ok:
+                if step_logger:
+                    step_logger.log("pr_delivery", f"Branch '{branch_name}' successfully pushed to GitHub remote.")
+            else:
+                if step_logger:
+                    step_logger.log("pr_delivery", "Git push failed. Verify GITHUB_TOKEN write permissions.", level="WARN")
 
         pr_body = self.github.format_pr_body(
             vuln=active_vuln,
@@ -436,12 +487,22 @@ class SecurityAgentNodes:
             body=pr_body
         )
 
-        if not pr_url:
-            pr_url = f"https://github.com/{owner}/{repo_name}/pull/mock-pr-created"
-
-        if step_logger:
-            step_logger.log("pr_delivery", f"Pull Request successfully opened: {pr_url}")
-            step_logger.complete_step("pr_delivery", f"PR delivered to GitHub: {pr_url}")
+        if pr_url:
+            if step_logger:
+                step_logger.log("pr_delivery", f"Pull Request successfully opened: {pr_url}")
+                step_logger.complete_step("pr_delivery", f"Real Pull Request delivered: {pr_url}")
+        else:
+            if not token:
+                pr_url = f"https://github.com/{owner}/{repo_name}/pull/mock-pr-no-token"
+                if step_logger:
+                    step_logger.log("pr_delivery", "No GitHub Token found. Generated simulated PR URL.", level="WARN")
+                    step_logger.complete_step("pr_delivery", f"Simulated PR URL: {pr_url}")
+            else:
+                # Provide branch compare URL as fallback if PR creation API failed
+                pr_url = f"https://github.com/{owner}/{repo_name}/compare/{state.get('target_branch', 'main')}...{branch_name}"
+                if step_logger:
+                    step_logger.log("pr_delivery", f"PR API returned notice. Direct branch compare: {pr_url}", level="WARN")
+                    step_logger.complete_step("pr_delivery", f"Branch compare URL: {pr_url}")
 
         return {
             "pr_url": pr_url
