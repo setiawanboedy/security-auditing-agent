@@ -85,6 +85,8 @@ services:
       - CONTAINER_NAME=security-agent-core
       - N8N_WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://n8n:5678/webhook}
       - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5678/}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./workspace:/app/workspace

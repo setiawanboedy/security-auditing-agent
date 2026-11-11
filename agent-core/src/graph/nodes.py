@@ -433,13 +433,15 @@ class SecurityAgentNodes:
             else:
                 webhook_endpoint = f"{n8n_clean}/security-bot-approval"
 
+            telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID")
             payload = {
                 "repo_name": state.get("repo_name"),
                 "vuln_id": active_vuln.vuln_id,
                 "severity": active_vuln.severity,
                 "target_file": active_vuln.target_file,
                 "diff": state.get("generated_diff"),
-                "is_verified": state.get("is_verified")
+                "is_verified": state.get("is_verified"),
+                "telegram_chat_id": telegram_chat_id
             }
             try:
                 async with httpx.AsyncClient(timeout=10.0) as client:
