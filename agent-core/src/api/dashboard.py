@@ -131,8 +131,9 @@ def _has_valid_gemini_token(force_probe: bool = False) -> bool:
         return True
 
     now = time.time()
-    # Return cached result if probe was conducted within the last 3.0 seconds
-    if not force_probe and (now - _AGY_PROBE_CACHE["last_checked"] < 3.0):
+    # Return cached result if probe was conducted recently (30.0s TTL for active sessions to prevent thrashing)
+    cache_ttl = 30.0 if _AGY_PROBE_CACHE["connected"] else 8.0
+    if not force_probe and (now - _AGY_PROBE_CACHE["last_checked"] < cache_ttl):
         return _AGY_PROBE_CACHE["connected"]
 
     ensure_dbus_and_keyring()
@@ -145,29 +146,44 @@ def _has_valid_gemini_token(force_probe: bool = False) -> bool:
 
     cli_path = getattr(settings, "agy_cli_path", "agy")
     is_connected = False
+    explicitly_unauthenticated = False
 
     try:
-        # Run fast CLI probe: `agy models` validates active OAuth/token credentials without invoking LLM
+        # Run CLI probe with generous 8.0s timeout to avoid false disconnects from cloud latency
         res = subprocess.run(
             [cli_path, "models"],
             capture_output=True,
             env=env,
-            timeout=2.5
+            timeout=8.0
         )
         combined = (res.stdout.decode(errors="replace") + " " + res.stderr.decode(errors="replace")).lower()
-        if res.returncode == 0 and "please sign in" not in combined and "authentication required" not in combined:
+        if res.returncode == 0 and "please sign in" not in combined and "authentication required" not in combined and "not signed in" not in combined:
             is_connected = True
+        elif any(phrase in combined for phrase in ["please sign in", "authentication required", "not signed in", "currently not signed"]):
+            explicitly_unauthenticated = True
+            is_connected = False
         else:
             is_connected = False
+    except subprocess.TimeoutExpired:
+        logger.debug("AGY models probe timed out. Retaining previous session state.")
+        # Network latency to Google endpoints: do NOT mark disconnected or purge tokens
+        if _AGY_PROBE_CACHE["connected"]:
+            return True
+        for gemini_dir in _get_gemini_dirs():
+            if (gemini_dir / "antigravity-oauth-token").exists() or (gemini_dir / "jetski-standalone-oauth-token").exists():
+                return True
+        is_connected = False
     except Exception as e:
         logger.debug(f"AGY models probe notice: {e}")
+        if _AGY_PROBE_CACHE["connected"]:
+            return True
         is_connected = False
 
     _AGY_PROBE_CACHE["connected"] = is_connected
     _AGY_PROBE_CACHE["last_checked"] = now
 
-    # If CLI confirmed user is logged out, purge any stale marker file
-    if not is_connected:
+    # ONLY purge token markers if the CLI explicitly and conclusively reported unauthenticated
+    if explicitly_unauthenticated:
         for gemini_dir in _get_gemini_dirs():
             for stale_file in [gemini_dir / "antigravity-oauth-token", gemini_dir / "jetski-standalone-oauth-token"]:
                 if stale_file.exists():
@@ -248,7 +264,7 @@ async def start_agy_auth(force: bool = False) -> Dict[str, Any]:
         import termios
         master_fd, slave_fd = pty.openpty()
         try:
-            winsize = struct.pack("HHHH", 24, 4000, 0, 0)
+            winsize = struct.pack("HHHH", 100, 4000, 0, 0)
             fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsize)
             fcntl.ioctl(master_fd, termios.TIOCSWINSZ, winsize)
         except Exception:
@@ -350,30 +366,74 @@ async def submit_agy_auth(request: AgyAuthSubmitRequest) -> Dict[str, Any]:
 
         loop = asyncio.get_event_loop()
         success_detected = False
-        full_res = []
+        explicit_failure = False
+        full_res: List[str] = []
 
-        # Read response from PTY
-        for _ in range(25):
+        start_time = time.time()
+        max_wait_seconds = 35.0  # Allow ample time for Google OAuth token exchange
+
+        while time.time() - start_time < max_wait_seconds:
             try:
                 chunk = await asyncio.wait_for(loop.run_in_executor(None, os.read, master_fd, 1024), timeout=0.3)
                 if not chunk:
                     break
                 text = chunk.decode(errors="replace")
                 full_res.append(text)
-                if "Successfully logged in" in text or "Logged in" in text:
-                    success_detected = True
-                    break
-            except asyncio.TimeoutError:
-                if _has_valid_gemini_token():
+
+                combined_raw = "".join(full_res)
+                # Strip ANSI escape sequences and Braille spinners for semantic evaluation
+                clean_combined = re.sub(r'\x1b\[[0-9;]*[a-zA-Z]', '', combined_raw)
+                clean_lower = clean_combined.lower()
+
+                # Success markers in AGY CLI
+                success_phrases = [
+                    "successfully logged in",
+                    "logged in as",
+                    "logged in.",
+                    "authentication successful",
+                    "welcome to",
+                    "what would you like to do"
+                ]
+                if any(sp in clean_lower for sp in success_phrases) and "not logged in" not in clean_lower and "couldn't save" not in clean_lower:
                     success_detected = True
                     break
 
-        await asyncio.sleep(0.5)
-        is_now_valid = _has_valid_gemini_token()
+                # Explicit OAuth failure markers
+                failure_phrases = [
+                    "invalid_grant",
+                    "malformed auth code",
+                    "token exchange failed",
+                    "sign-in was not completed",
+                    "couldn't save your credentials",
+                    "authorization code is invalid"
+                ]
+                if any(fp in clean_lower for fp in failure_phrases):
+                    explicit_failure = True
+                    break
+
+            except asyncio.TimeoutError:
+                # If reading is quiet, check if token verification passes
+                combined_raw = "".join(full_res)
+                clean_combined = re.sub(r'\x1b\[[0-9;]*[a-zA-Z]', '', combined_raw)
+                clean_lower = clean_combined.lower()
+                if "signing in" in clean_lower:
+                    # Still waiting for Google OAuth network roundtrip
+                    continue
+                if _has_valid_gemini_token(force_probe=True):
+                    success_detected = True
+                    break
+
+        # Give process a moment to finalize file/keyring writes if successful
+        if success_detected:
+            await asyncio.sleep(1.0)
+        else:
+            # Check one more time before terminating
+            if _has_valid_gemini_token(force_probe=True):
+                success_detected = True
 
         await _cleanup_active_auth_session()
 
-        if is_now_valid or success_detected:
+        if success_detected:
             global _AGY_PROBE_CACHE
             _AGY_PROBE_CACHE["connected"] = True
             _AGY_PROBE_CACHE["last_checked"] = time.time()
@@ -407,10 +467,24 @@ async def submit_agy_auth(request: AgyAuthSubmitRequest) -> Dict[str, Any]:
                 "message": "Successfully authenticated with Google Gemini! Status is now Active."
             }
         else:
-            out_str = "".join(full_res)
+            combined_raw = "".join(full_res)
+            # Clean ANSI escape sequences and Braille spinner characters
+            clean_error = re.sub(r'\x1b\[[0-9;]*[a-zA-Z]', '', combined_raw)
+            clean_error = re.sub(r'[\u2800-\u28ff]', '', clean_error)
+            clean_error = re.sub(r'[\r\n\t]+', ' ', clean_error).strip()
+
+            err_msg = "Authorization code was not accepted."
+            if "invalid_grant" in clean_error.lower() or "malformed" in clean_error.lower():
+                err_msg = "Kode otorisasi Google tidak valid atau sudah kedaluwarsa. Silakan klik 'Buka Jendela Login Google' untuk mendapatkan kode baru."
+            elif clean_error:
+                # Remove echoed input and navigation noise
+                trimmed = re.sub(r'^.*?Signing in\.\.\.\s*', '', clean_error)
+                trimmed = re.sub(r'shift\+up/down.*$', '', trimmed).strip()
+                err_msg = trimmed if trimmed else clean_error[:200]
+
             return {
                 "status": "error",
-                "message": f"Authorization code was not accepted by AGY: {out_str[:200]}"
+                "message": f"Authorization code was not accepted by AGY: {err_msg}"
             }
     except Exception as e:
         await _cleanup_active_auth_session()
