@@ -48,3 +48,34 @@ async def test_reachability_evaluates_semgrep_directly():
     assert is_reachable is True
     assert semgrep_vuln.is_reachable is True
 
+
+def test_reachability_detects_php_composer_direct_requirement():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        import json
+        composer_file = os.path.join(tmpdir, "composer.json")
+        with open(composer_file, "w") as f:
+            json.dump({"require": {"laravel/framework": "^11.0", "livewire/livewire": "^3.0"}}, f)
+
+        analyzer = ReachabilityAnalyzer()
+        refs_laravel = analyzer.search_package_references(tmpdir, "laravel/framework")
+        assert len(refs_laravel) >= 1
+        assert "composer.json" in refs_laravel[0][0]
+
+        refs_livewire = analyzer.search_package_references(tmpdir, "livewire/livewire")
+        assert len(refs_livewire) >= 1
+        assert "composer.json" in refs_livewire[0][0]
+
+
+def test_reachability_detects_php_namespace_use():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        php_file = os.path.join(tmpdir, "UserController.php")
+        with open(php_file, "w") as f:
+            f.write("<?php\nnamespace App\\Http\\Controllers;\nuse Illuminate\\Http\\Request;\nclass UserController {}\n")
+
+        analyzer = ReachabilityAnalyzer()
+        refs = analyzer.search_package_references(tmpdir, "laravel/framework")
+        assert len(refs) >= 1
+        assert "UserController.php" in refs[0][0]
+        assert "Illuminate" in refs[0][1]
+
+

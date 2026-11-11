@@ -16,8 +16,22 @@ class ReachabilityAnalyzer:
     def __init__(self, llm_client: Optional[LiteLLMClient] = None):
         self.llm = llm_client
 
+    PHP_NAMESPACE_MAP = {
+        "laravel/framework": ["Illuminate", "Laravel"],
+        "livewire/livewire": ["Livewire"],
+        "guzzlehttp/guzzle": ["GuzzleHttp"],
+        "guzzlehttp/psr7": ["GuzzleHttp\\Psr7"],
+        "league/commonmark": ["League\\CommonMark", "CommonMark"],
+        "symfony/http-foundation": ["Symfony\\Component\\HttpFoundation", "HttpFoundation"],
+        "symfony/mailer": ["Symfony\\Component\\Mailer"],
+        "symfony/mime": ["Symfony\\Component\\Mime"],
+        "symfony/console": ["Symfony\\Component\\Console"],
+        "symfony/routing": ["Symfony\\Component\\Routing"],
+        "monolog/monolog": ["Monolog"],
+    }
+
     def search_package_references(self, work_dir: str, package_name: str) -> List[Tuple[str, str]]:
-        """Search repository source files for imports or usage of package_name.
+        """Search repository source files and root manifests for imports or usage of package_name.
         Returns a list of (file_path, matching_line).
         """
         if not package_name:
@@ -26,8 +40,47 @@ class ReachabilityAnalyzer:
         work_path = Path(work_dir)
         references: List[Tuple[str, str]] = []
         pkg_escaped = re.escape(package_name)
+        pkg_lower = package_name.lower()
 
-        # Regex patterns covering JS/TS, Python, Go, Java
+        # 1. Direct manifest check: if declared directly in root manifest, it is an active dependency
+        composer_path = work_path / "composer.json"
+        if composer_path.exists():
+            try:
+                import json
+                c_data = json.loads(composer_path.read_text(encoding="utf-8", errors="ignore"))
+                reqs = c_data.get("require", {})
+                reqs_dev = c_data.get("require-dev", {})
+                if package_name in reqs:
+                    references.append(("composer.json", f"Direct requirement in composer.json: '{package_name}': '{reqs[package_name]}'"))
+                elif package_name in reqs_dev:
+                    references.append(("composer.json", f"Dev requirement in composer.json: '{package_name}'"))
+            except Exception as me:
+                logger.debug(f"Could not check composer.json: {me}")
+
+        pkg_json_path = work_path / "package.json"
+        if pkg_json_path.exists():
+            try:
+                import json
+                p_data = json.loads(pkg_json_path.read_text(encoding="utf-8", errors="ignore"))
+                deps = p_data.get("dependencies", {})
+                dev_deps = p_data.get("devDependencies", {})
+                if package_name in deps:
+                    references.append(("package.json", f"Direct dependency in package.json: '{package_name}': '{deps[package_name]}'"))
+                elif package_name in dev_deps:
+                    references.append(("package.json", f"Dev dependency in package.json: '{package_name}'"))
+            except Exception as me:
+                logger.debug(f"Could not check package.json: {me}")
+
+        req_txt_path = work_path / "requirements.txt"
+        if req_txt_path.exists():
+            try:
+                content = req_txt_path.read_text(encoding="utf-8", errors="ignore")
+                if re.search(rf"^\s*{pkg_escaped}(?:[=<>~!]|\[|$)", content, re.MULTILINE | re.IGNORECASE):
+                    references.append(("requirements.txt", f"Direct dependency in requirements.txt: {package_name}"))
+            except Exception as me:
+                logger.debug(f"Could not check requirements.txt: {me}")
+
+        # 2. Source code AST/regex patterns covering JS/TS, Python, Go, Java, PHP
         patterns = [
             # JS/TS: require('pkg'), import 'pkg', import ... from 'pkg'
             re.compile(rf"(?:import|require|from)\s*\(?['\"]{pkg_escaped}(?:/.*)?['\"]"),
@@ -37,21 +90,39 @@ class ReachabilityAnalyzer:
             re.compile(rf"\"(?:[\w\.\-/]+/)?{pkg_escaped}\""),
         ]
 
-        ignored_dirs = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
+        # PHP-specific namespace patterns
+        php_patterns = []
+        if pkg_lower in self.PHP_NAMESPACE_MAP:
+            for ns in self.PHP_NAMESPACE_MAP[pkg_lower]:
+                ns_esc = re.escape(ns)
+                php_patterns.append(re.compile(rf"(?:use\s+.*?\b{ns_esc}\b|\\{ns_esc}\b|@{ns_esc.lower()}\b)", re.IGNORECASE))
+        elif "/" in package_name:
+            vendor, name = package_name.split("/", 1)
+            v_esc = re.escape(vendor.replace("-", "").replace("_", ""))
+            n_esc = re.escape(name.replace("-", "").replace("_", ""))
+            php_patterns.append(re.compile(rf"use\s+.*?\b(?:{v_esc}|{n_esc})\b", re.IGNORECASE))
+
+        ignored_dirs = {".git", "node_modules", "vendor", ".venv", "venv", "__pycache__", "dist", "build", "storage"}
 
         for root, dirs, files in os.walk(work_path):
             dirs[:] = [d for d in dirs if d not in ignored_dirs]
             for file in files:
                 file_path = Path(root) / file
+                suffix = file_path.suffix.lower()
+                is_php = suffix in {".php", ".phtml"} or file_path.name.endswith(".blade.php")
                 # Only inspect source code extensions
-                if file_path.suffix.lower() not in {".js", ".ts", ".jsx", ".tsx", ".py", ".go", ".java", ".rb", ".php"}:
+                if suffix not in {".js", ".ts", ".jsx", ".tsx", ".py", ".go", ".java", ".rb", ".php"} and not is_php:
                     continue
 
                 try:
                     with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
                         for line_idx, line in enumerate(f, 1):
                             line_str = line.strip()
-                            if any(p.search(line_str) for p in patterns):
+                            matched = any(p.search(line_str) for p in patterns)
+                            if not matched and is_php and php_patterns:
+                                matched = any(p.search(line_str) for p in php_patterns)
+
+                            if matched:
                                 rel_path = str(file_path.relative_to(work_path))
                                 references.append((rel_path, f"L{line_idx}: {line_str}"))
                                 if len(references) >= 15:

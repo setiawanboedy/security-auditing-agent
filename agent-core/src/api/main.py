@@ -83,6 +83,15 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
         RUNS_STORE[run_id]["detected_vulns"] = final_state.get("detected_vulns", [])
         RUNS_STORE[run_id]["is_verified"] = final_state.get("is_verified", False)
         RUNS_STORE[run_id]["pr_url"] = final_state.get("pr_url")
+
+        # If any steps remain queued because graph finished early (e.g. no actionable vulns), mark as skipped
+        if "steps" in RUNS_STORE[run_id]:
+            for step in RUNS_STORE[run_id]["steps"]:
+                if step.get("status") == "queued":
+                    step["status"] = "skipped"
+                    step["duration"] = "0s"
+                    step["logs"].append("[INFO] Step skipped: No active vulnerability required remediation.")
+
         await persist_run(run_id)
 
         logger.info(f"Pipeline run {run_id} finished. PR URL: {final_state.get('pr_url')}")
