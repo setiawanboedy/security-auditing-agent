@@ -32,6 +32,7 @@
     },
     {
       "parameters": {
+        "httpMethod": "POST",
         "path": "security-bot-approval",
         "responseMode": "responseNode",
         "options": {}
