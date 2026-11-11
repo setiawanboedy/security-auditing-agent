@@ -69,8 +69,16 @@ class AgyClient:
 
         logger.info(f"Dispatching query via AGY CLI: {self.cli_path} (model: {self.model}, effort: low)")
 
-        # Ensure CLI subprocess locates .gemini session tokens
+        # Ensure D-Bus and gnome-keyring are active if running on Linux
+        try:
+            from ..api.dashboard import ensure_dbus_and_keyring
+            ensure_dbus_and_keyring()
+        except Exception:
+            pass
+
+        # Ensure CLI subprocess locates .gemini session tokens and persistent keyrings
         env = os.environ.copy()
+        env["XDG_DATA_HOME"] = "/root/.local/share"
         for candidate_home in ["/app/workspace", getattr(settings, "workspace_path", "/app/workspace"), "/root"]:
             if (Path(candidate_home) / ".gemini").exists():
                 env["HOME"] = candidate_home

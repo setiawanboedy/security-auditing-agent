@@ -88,6 +88,10 @@ services:
       - ./workspace:/app/workspace
       - ./.gemini-session:/root/.gemini
       - ./.gemini-session:/app/workspace/.gemini
+      - ./.gemini-session/keyrings:/root/.local/share/keyrings
+      - ./.gemini-session/keyrings:/app/workspace/.local/share/keyrings
+      - ./.env:/app/.env:ro
+      - ./.env:/app/workspace/.env:ro
     ports:
       - "8000:8000"
     depends_on:

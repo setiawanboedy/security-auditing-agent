@@ -79,3 +79,24 @@ def test_get_recent_scans():
     data = response.json()
     assert isinstance(data, list)
     assert any(r["run_id"] == "test-run-recent" for r in data)
+
+
+def test_has_valid_gemini_token_persistence(tmp_path, monkeypatch):
+    from src.api.dashboard import _has_valid_gemini_token
+
+    # Case 1: Empty environment
+    monkeypatch.setattr("src.api.dashboard._get_gemini_dirs", lambda: [tmp_path])
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert not _has_valid_gemini_token()
+
+    # Case 2: Marker token exists in gemini session dir
+    marker = tmp_path / "antigravity-oauth-token"
+    marker.write_text('{"authenticated": true}')
+    assert _has_valid_gemini_token()
+
+    # Case 3: API key in env
+    marker.unlink()
+    assert not _has_valid_gemini_token()
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSy_real_gemini_api_key_valid_12345")
+    assert _has_valid_gemini_token()
+

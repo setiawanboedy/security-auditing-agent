@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /opt/agent-core
 
-# Install system dependencies, Git, Docker CLI, and tools to install Trivy
+# Install system dependencies, Git, Docker CLI, and keyring/D-Bus tools for persistent auth
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     git \
@@ -15,6 +15,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gnupg \
     lsb-release \
     build-essential \
+    dbus-x11 \
+    gnome-keyring \
+    libsecret-tools \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Docker CLI (client only, to talk to mounted /var/run/docker.sock)
@@ -38,15 +41,18 @@ RUN pip install --no-cache-dir -U pip setuptools wheel \
     && pip install --no-cache-dir -r /opt/agent-core/requirements.txt \
     && pip install --no-cache-dir semgrep
 
-# Copy application source code and custom rules
+# Copy application source code, custom rules, and entrypoint
 COPY src/ /opt/agent-core/src/
 COPY semgrep-rules/ /opt/agent-core/semgrep-rules/
 COPY terminal_jail.rc /etc/terminal_jail.rc
-RUN echo "[ -f /etc/terminal_jail.rc ] && . /etc/terminal_jail.rc" >> /root/.bashrc \
+COPY entrypoint.sh /opt/agent-core/entrypoint.sh
+RUN chmod +x /opt/agent-core/entrypoint.sh \
+    && echo "[ -f /etc/terminal_jail.rc ] && . /etc/terminal_jail.rc" >> /root/.bashrc \
     && echo "[ -f /etc/terminal_jail.rc ] && . /etc/terminal_jail.rc" >> /etc/bash.bashrc
 
-# Set Python path so `src` is importable and configure git safe directory
-ENV PYTHONPATH=/opt/agent-core
+# Set Python path so `src` is importable, configure persistent XDG path and git safe directory
+ENV PYTHONPATH=/opt/agent-core \
+    XDG_DATA_HOME=/root/.local/share
 RUN git config --global --add safe.directory "*"
 
 # Set container default working directory to isolated workspace
@@ -54,5 +60,6 @@ WORKDIR /app/workspace
 
 EXPOSE 8000
 
+ENTRYPOINT ["/opt/agent-core/entrypoint.sh"]
 CMD ["uvicorn", "src.api.main:app", "--app-dir", "/opt/agent-core", "--host", "0.0.0.0", "--port", "8000"]
 

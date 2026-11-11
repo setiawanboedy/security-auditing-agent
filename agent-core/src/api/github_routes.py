@@ -23,6 +23,51 @@ class ConnectTokenRequest(BaseModel):
     token: str
 
 
+def _get_persistent_token_paths() -> List[Path]:
+    """Candidate disk locations in mounted persistent volumes for storing GitHub token."""
+    paths = [
+        Path("/root/.gemini/github_token"),
+        Path("/app/workspace/.gemini/github_token"),
+        Path(getattr(settings, "workspace_path", "/app/workspace")) / ".gemini/github_token",
+        Path.home() / ".gemini/github_token"
+    ]
+    unique = []
+    seen = set()
+    for p in paths:
+        try:
+            r = p.resolve()
+            if str(r) not in seen:
+                seen.add(str(r))
+                unique.append(p)
+        except Exception:
+            unique.append(p)
+    return unique
+
+
+def _save_persistent_token(token: str, method: str = "oauth"):
+    """Persist active token to mounted disk storage so it survives container rebuilds."""
+    global ACTIVE_AUTH_METHOD
+    ACTIVE_AUTH_METHOD = method
+    for p in _get_persistent_token_paths():
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(token.strip(), encoding="utf-8")
+        except Exception as e:
+            logger.warning(f"Could not persist GitHub token to {p}: {e}")
+
+
+def _clear_persistent_token():
+    """Remove persisted token files across all volumes."""
+    global ACTIVE_AUTH_METHOD
+    ACTIVE_AUTH_METHOD = None
+    for p in _get_persistent_token_paths():
+        if p.exists():
+            try:
+                p.unlink()
+            except Exception as e:
+                logger.warning(f"Could not delete GitHub token file {p}: {e}")
+
+
 def _scan_env_file_for_token() -> Optional[str]:
     """Scan candidate .env paths for GITHUB_TOKEN."""
     candidates = [
@@ -47,15 +92,34 @@ def _scan_env_file_for_token() -> Optional[str]:
 
 
 def _get_active_token() -> Optional[str]:
-    """Retrieve active GitHub token from settings, environ, or .env file."""
+    """Retrieve active GitHub token from settings, environ, persistent disk file, or .env file."""
+    global ACTIVE_AUTH_METHOD
     token = getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
-    if not token or token == "ghp_your_github_token_here":
-        file_token = _scan_env_file_for_token()
-        if file_token:
-            settings.github_token = file_token
-            os.environ["GITHUB_TOKEN"] = file_token
-            return file_token
-    return token
+    if token and token != "ghp_your_github_token_here":
+        return token
+
+    # Check persistent disk file in mounted session volume
+    for p in _get_persistent_token_paths():
+        if p.exists():
+            try:
+                saved = p.read_text(encoding="utf-8").strip()
+                if saved and saved != "ghp_your_github_token_here":
+                    settings.github_token = saved
+                    os.environ["GITHUB_TOKEN"] = saved
+                    if not ACTIVE_AUTH_METHOD:
+                        ACTIVE_AUTH_METHOD = "oauth"
+                    return saved
+            except Exception as e:
+                logger.warning(f"Failed to read persistent token from {p}: {e}")
+
+    file_token = _scan_env_file_for_token()
+    if file_token:
+        settings.github_token = file_token
+        os.environ["GITHUB_TOKEN"] = file_token
+        if not ACTIVE_AUTH_METHOD:
+            ACTIVE_AUTH_METHOD = "env"
+        return file_token
+    return None
 
 
 @github_router.get("/status")
@@ -183,8 +247,8 @@ async def github_oauth_callback(
             access_token = data["access_token"]
             settings.github_token = access_token
             os.environ["GITHUB_TOKEN"] = access_token
-            ACTIVE_AUTH_METHOD = "oauth"
-            logger.info("Successfully authenticated via official GitHub OAuth.")
+            _save_persistent_token(access_token, method="oauth")
+            logger.info("Successfully authenticated via official GitHub OAuth and persisted session to disk.")
             return RedirectResponse(url="/?github=connected", status_code=302)
         else:
             err = data.get("error_description") or data.get("error") or "Token exchange failed"
@@ -242,7 +306,7 @@ async def connect_github_token(req: ConnectTokenRequest) -> Dict[str, Any]:
 
     settings.github_token = token
     os.environ["GITHUB_TOKEN"] = token
-    ACTIVE_AUTH_METHOD = "env"
+    _save_persistent_token(token, method="manual")
 
     return {
         "status": "connected",
@@ -263,7 +327,7 @@ async def disconnect_github() -> Dict[str, Any]:
     settings.github_token = None
     if "GITHUB_TOKEN" in os.environ:
         del os.environ["GITHUB_TOKEN"]
-    ACTIVE_AUTH_METHOD = None
+    _clear_persistent_token()
     return {
         "status": "disconnected",
         "message": "GitHub connection removed."

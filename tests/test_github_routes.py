@@ -59,3 +59,27 @@ def test_github_reload_env_endpoint():
     assert "status" in response.json() or "connected" in response.json()
 
 
+def test_github_token_disk_persistence(tmp_path, monkeypatch):
+    from src.api.github_routes import _save_persistent_token, _get_active_token, _clear_persistent_token
+    from src.config import settings
+
+    test_file = tmp_path / "github_token"
+    monkeypatch.setattr("src.api.github_routes._get_persistent_token_paths", lambda: [test_file])
+
+    # 1. Save token
+    _save_persistent_token("ghp_mock_persistent_token_123", method="oauth")
+    assert test_file.exists()
+    assert test_file.read_text(encoding="utf-8") == "ghp_mock_persistent_token_123"
+
+    # 2. Simulate container restart (in-memory cleared)
+    settings.github_token = None
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    recovered = _get_active_token()
+    assert recovered == "ghp_mock_persistent_token_123"
+
+    # 3. Disconnect clears disk file
+    _clear_persistent_token()
+    assert not test_file.exists()
+
+
+

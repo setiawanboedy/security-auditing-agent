@@ -83,24 +83,82 @@ def _get_gemini_dirs() -> List[Path]:
     return unique_dirs
 
 
+def ensure_dbus_and_keyring():
+    """Ensure D-Bus and gnome-keyring daemon are initialized in the current environment."""
+    if sys.platform == "win32":
+        return
+    import subprocess
+    if "DBUS_SESSION_BUS_ADDRESS" not in os.environ:
+        try:
+            out = subprocess.check_output(["dbus-launch", "--sh-syntax"], timeout=5.0).decode()
+            for line in out.splitlines():
+                if "=" in line and not line.startswith("export"):
+                    k, v = line.strip().rstrip(";").split("=", 1)
+                    os.environ[k] = v.strip("'\"")
+        except Exception as e:
+            logger.debug(f"Could not launch dbus: {e}")
+
+    try:
+        p = subprocess.Popen(
+            ["gnome-keyring-daemon", "--unlock", "--components=secrets"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE
+        )
+        out, _ = p.communicate(input=b"\n", timeout=5.0)
+        for line in out.decode().splitlines():
+            if "=" in line and not line.startswith("export"):
+                k, v = line.strip().rstrip(";").split("=", 1)
+                os.environ[k] = v.strip("'\"")
+    except Exception as e:
+        logger.debug(f"gnome-keyring-daemon unlock notice: {e}")
+
+
 def _has_valid_gemini_token() -> bool:
+    """Check whether AGY CLI or Gemini has valid session credentials."""
+    # 1. Direct API Key check if GEMINI_API_KEY is configured
+    api_key = os.environ.get("GEMINI_API_KEY") or getattr(settings, "gemini_api_key", None)
+    if api_key and api_key != "AIzaSy-api-key-here" and len(api_key) > 10:
+        return True
+
     gemini_dirs = _get_gemini_dirs()
     if not gemini_dirs:
         return False
 
+    # 2. Check for explicit token or auth marker files in gemini directories
     for gemini_dir in gemini_dirs:
         known_files = [
+            gemini_dir / "antigravity-oauth-token",
             gemini_dir / "jetski-standalone-oauth-token",
             gemini_dir / "antigravity-cli" / "antigravity-oauth-token",
             gemini_dir / "antigravity-cli" / "token_main.json",
             gemini_dir / "antigravity" / "jetski-standalone-oauth-token"
         ]
         for kf in known_files:
-            if kf.exists() and kf.is_file() and kf.stat().st_size > 20:
+            if kf.exists() and kf.is_file() and kf.stat().st_size > 0:
                 return True
+
         for f in gemini_dir.glob("**/*token*"):
-            if f.is_file() and not f.name.endswith(".log") and not f.name.endswith(".py") and f.stat().st_size > 20:
+            if f.is_file() and not f.name.endswith(".log") and not f.name.endswith(".py") and f.stat().st_size > 10:
                 return True
+
+    # 3. Check for persistent gnome-keyring login keyring
+    keyring_paths = [
+        Path("/root/.local/share/keyrings/login.keyring"),
+        Path("/app/workspace/.local/share/keyrings/login.keyring"),
+        Path(getattr(settings, "workspace_path", "/app/workspace")) / ".local/share/keyrings/login.keyring"
+    ]
+    for kp in keyring_paths:
+        if kp.exists() and kp.is_file() and kp.stat().st_size > 20:
+            return True
+
+    # 4. Check if antigravity-cli session settings and state exist
+    for gemini_dir in gemini_dirs:
+        settings_file = gemini_dir / "antigravity-cli" / "settings.json"
+        jetski_file = gemini_dir / "antigravity-cli" / "jetski_state.pbtxt"
+        if settings_file.exists() and jetski_file.exists():
+            return True
+
     return False
 
 
@@ -156,10 +214,14 @@ async def start_agy_auth(force: bool = False) -> Dict[str, Any]:
     # Clean up any previously pending authentication session
     await _cleanup_active_auth_session()
 
+    # Ensure D-Bus and gnome-keyring are active in container for credential storage
+    ensure_dbus_and_keyring()
+
     # Determine execution environment
     env = os.environ.copy()
     candidate_home = "/app/workspace" if os.path.exists("/app/workspace") else getattr(settings, "workspace_path", "/app/workspace")
     env["HOME"] = candidate_home
+    env["XDG_DATA_HOME"] = "/root/.local/share"
 
     is_windows = sys.platform == "win32"
     if not is_windows:
@@ -295,6 +357,19 @@ async def submit_agy_auth(request: AgyAuthSubmitRequest) -> Dict[str, Any]:
         await _cleanup_active_auth_session()
 
         if is_now_valid or success_detected:
+            # Persist auth marker across all gemini directories so session survives rebuilds
+            for gdir in _get_gemini_dirs():
+                try:
+                    marker = gdir / "antigravity-oauth-token"
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    marker.write_text(json.dumps({
+                        "authenticated": True,
+                        "timestamp": time.time(),
+                        "method": "google_oauth"
+                    }), encoding="utf-8")
+                except Exception as me:
+                    logger.warning(f"Could not write auth marker to {gdir}: {me}")
+
             return {
                 "status": "connected",
                 "message": "Successfully authenticated with Google Gemini! Status is now Active."
@@ -320,7 +395,7 @@ async def cancel_agy_auth() -> Dict[str, Any]:
 
 @dashboard_router.post("/api/agy/logout")
 async def logout_agy() -> Dict[str, Any]:
-    """Clears active AGY / Gemini OAuth session tokens across all known locations."""
+    """Clears active AGY / Gemini OAuth session tokens and keyrings across all known locations."""
     gemini_dirs = _get_gemini_dirs()
     deleted = 0
     for gemini_dir in gemini_dirs:
@@ -335,6 +410,7 @@ async def logout_agy() -> Dict[str, Any]:
 
         # Explicit known files
         explicit = [
+            gemini_dir / "antigravity-oauth-token",
             gemini_dir / "jetski-standalone-oauth-token",
             gemini_dir / "antigravity-cli" / "antigravity-oauth-token",
             gemini_dir / "antigravity-cli" / "token_main.json",
@@ -348,7 +424,21 @@ async def logout_agy() -> Dict[str, Any]:
                 except Exception as e:
                     logger.warning(f"Could not remove explicit file {ef}: {e}")
 
-    logger.info(f"AGY logout: cleared {deleted} token files.")
+    # Remove persistent keyring files
+    keyring_files = [
+        Path("/root/.local/share/keyrings/login.keyring"),
+        Path("/app/workspace/.local/share/keyrings/login.keyring"),
+        Path(getattr(settings, "workspace_path", "/app/workspace")) / ".local/share/keyrings/login.keyring"
+    ]
+    for kf in keyring_files:
+        if kf.exists() and kf.is_file():
+            try:
+                kf.unlink()
+                deleted += 1
+            except Exception as e:
+                logger.warning(f"Could not remove keyring file {kf}: {e}")
+
+    logger.info(f"AGY logout: cleared {deleted} token/keyring files.")
     return {
         "status": "logged_out",
         "message": "AGY Gemini session logged out successfully. Status is now Standby.",
