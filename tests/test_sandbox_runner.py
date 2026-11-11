@@ -39,3 +39,21 @@ def test_sandbox_detects_go_project():
         assert "golang" in image
         assert cmd == ["go", "test", "./..."]
 
+
+def test_sandbox_skips_npm_test_when_script_missing():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # package.json with only build/dev scripts (typical in Laravel/Vite projects)
+        with open(os.path.join(tmpdir, "package.json"), "w") as f:
+            f.write('{"scripts": {"dev": "vite", "build": "vite build"}}')
+        with open(os.path.join(tmpdir, "composer.json"), "w") as f:
+            f.write('{"require": {"php": "^8.2"}}')
+
+        runner = DockerSandboxRunner()
+        image, cmd = runner.detect_runner_image_and_command(tmpdir)
+
+        # Should NOT run npm test
+        assert "npm" not in cmd
+        assert "alpine" in image
+        assert "PHP/Laravel project" in cmd[-1] or "exit 0" in cmd[-1]
+
+

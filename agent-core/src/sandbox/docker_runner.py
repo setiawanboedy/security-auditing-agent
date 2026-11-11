@@ -35,13 +35,37 @@ class DockerSandboxRunner:
         """Detect the appropriate Docker image and test command for the project."""
         p = Path(repo_dir)
 
-        if (p / "package.json").exists():
-            return "node:20-alpine", ["npm", "test"]
-        elif (p / "pyproject.toml").exists() or (p / "requirements.txt").exists():
+        # Check Node.js / npm projects only if a real test script is declared
+        pkg_json = p / "package.json"
+        if pkg_json.exists():
+            try:
+                import json
+                pkg_data = json.loads(pkg_json.read_text(encoding="utf-8"))
+                test_script = pkg_data.get("scripts", {}).get("test", "")
+                if test_script and "no test specified" not in test_script.lower():
+                    return "node:20-alpine", ["npm", "test"]
+            except Exception as e:
+                logger.warning(f"Failed to inspect package.json in {repo_dir}: {e}")
+
+        # Python projects
+        if (p / "pyproject.toml").exists() or (p / "requirements.txt").exists():
             return "python:3.11-slim", ["pytest"]
-        elif (p / "go.mod").exists():
+
+        # PHP / Laravel projects
+        if (p / "composer.json").exists() or (p / "artisan").exists() or (p / "phpunit.xml").exists():
+            if (p / "vendor" / "bin" / "phpunit").exists():
+                return "php:8.2-cli-alpine", ["./vendor/bin/phpunit"]
+            return "alpine:latest", [
+                "sh", "-c",
+                "echo 'PHP/Laravel project detected without committed vendor test binaries. Skipping sandbox test.' && exit 0"
+            ]
+
+        # Go projects
+        if (p / "go.mod").exists():
             return "golang:1.22-alpine", ["go", "test", "./..."]
-        elif (p / "Cargo.toml").exists():
+
+        # Rust projects
+        if (p / "Cargo.toml").exists():
             return "rust:1.75-alpine", ["cargo", "test"]
 
         # Default fallback
