@@ -83,8 +83,6 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./workspace:/app/workspace
-      - ./sample-vulnerable-nextjs:/app/sample-vulnerable-nextjs
-      - ./sample-vulnerable-app:/app/sample-vulnerable-app
       - ${HOME:-~}/.gemini:/root/.gemini
     ports:
       - "8000:8000"

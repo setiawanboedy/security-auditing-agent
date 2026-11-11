@@ -1,3 +1,4 @@
+import os
 import httpx
 import logging
 from typing import Optional, Dict, Any
@@ -35,9 +36,9 @@ class GitHubClient:
         test_output: Optional[str] = None
     ) -> str:
         """Format a rich, transparent markdown PR description for security reviewers."""
-        body = f"""## 🛡️ Autonomous Security Remediation: `{vuln.vuln_id}`
+        body = f"""## Autonomous Security Remediation: `{vuln.vuln_id}`
 
-### 📋 Vulnerability Details
+### Vulnerability Details
 - **Vulnerability ID**: `{vuln.vuln_id}`
 - **Source**: `{vuln.source.upper()}`
 - **Severity**: `{vuln.severity}`
@@ -46,11 +47,11 @@ class GitHubClient:
         if vuln.package_name:
             body += f"- **Package**: `{vuln.package_name}` ({vuln.installed_version} -> {vuln.fixed_version})\n"
 
-        body += f"\n### 📝 Description\n{vuln.description}\n"
+        body += f"\n### Description\n{vuln.description}\n"
 
         body += f"""
-### 🧪 Ephemeral Sandbox Verification
-- **Status**: ✅ **PASSED** (Validated in isolated container with `--network none`)
+### Ephemeral Sandbox Verification
+- **Status**: **PASSED** (Validated in isolated container with `--network none`)
 """
         if test_output:
             body += f"""<details>
@@ -63,7 +64,7 @@ class GitHubClient:
 """
 
         body += f"""
-### 🔍 Proposed Changes
+### Proposed Changes
 ```diff
 {diff_text}
 ```

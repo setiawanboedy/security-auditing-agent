@@ -49,7 +49,7 @@ async def test_full_remediation_e2e_flow():
         mock_sandbox.run_tests.return_value = TestRunResult(
             passed=True,
             exit_code=0,
-            stdout="✔ 3 tests passed",
+            stdout="[PASS] 3 tests passed",
             stderr=""
         )
 

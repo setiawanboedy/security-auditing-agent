@@ -102,7 +102,7 @@ async def connect_github_token(req: ConnectTokenRequest) -> Dict[str, Any]:
     os.environ["GITHUB_TOKEN"] = token
 
     # Save to .env if file exists in workspace
-    for env_path in [Path(".env"), Path("/app/.env"), Path("../.env")]:
+    for env_path in [Path(".env"), Path("/app/.env"), Path("../.env"), Path("/opt/agent-core/.env")]:
         if env_path.exists():
             try:
                 content = env_path.read_text(encoding="utf-8")

@@ -36,6 +36,37 @@ def test_start_agy_auth():
     assert "auth_url" in data
 
 
+def test_cancel_agy_auth():
+    response = client.post("/api/agy/auth/cancel")
+    assert response.status_code == 200
+    assert response.json()["status"] == "cancelled"
+
+
+def test_submit_agy_auth_validation():
+    # Empty code
+    res_empty = client.post("/api/agy/auth/submit", json={"code": ""})
+    assert res_empty.status_code == 400
+
+    # No active session
+    res_no_sess = client.post("/api/agy/auth/submit", json={"code": "dummy-auth-code"})
+    assert res_no_sess.status_code == 400
+    assert "No active authentication session" in res_no_sess.json()["detail"]
+
+
+def test_logout_agy(monkeypatch, tmp_path):
+    from pathlib import Path
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    gem_dir = tmp_path / ".gemini"
+    gem_dir.mkdir(parents=True, exist_ok=True)
+    (gem_dir / "jetski-standalone-oauth-token").write_text("oauth-token-dummy-payload-1234567890")
+
+    response = client.post("/api/agy/logout")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "logged_out"
+    assert data["tokens_cleared"] >= 1
+
+
 def test_get_recent_scans():
     RUNS_STORE["test-run-recent"] = {
         "run_id": "test-run-recent",

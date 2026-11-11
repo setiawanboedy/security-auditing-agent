@@ -84,13 +84,30 @@ class SecurityAgentNodes:
 
         logger.info(f"[Node 1] Preparing repository: {repo_url} at {work_dir}")
 
-        # Ensure fresh work_dir for clean scan
-        if os.path.exists(work_dir):
-            shutil.rmtree(work_dir, ignore_errors=True)
+        is_git_repo = os.path.exists(work_dir) and (Path(work_dir) / ".git").exists()
+        has_files = os.path.exists(work_dir) and len(os.listdir(work_dir)) > 0
 
-        # Prepare repository in work_dir
-        if not os.path.exists(work_dir):
-            os.makedirs(Path(work_dir).parent, exist_ok=True)
+        # Reset existing git repo or prepare workspace
+        if is_git_repo:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "git", "checkout", "-f", target_branch,
+                    cwd=work_dir,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE
+                )
+                await proc.communicate()
+                proc = await asyncio.create_subprocess_exec(
+                    "git", "clean", "-fd",
+                    cwd=work_dir,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE
+                )
+                await proc.communicate()
+            except Exception as e:
+                logger.warning(f"Failed to reset existing git repo: {e}")
+        elif not has_files:
+            os.makedirs(work_dir, exist_ok=True)
             if repo_url.startswith(("http://", "https://", "git@")):
                 token = getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
                 clone_target_url = repo_url
@@ -146,6 +163,10 @@ class SecurityAgentNodes:
                         "detected_vulns": [],
                         "error_message": f"Target repository path not found: {repo_url}"
                     }
+        else:
+            logger.info(f"Using pre-existing files in {work_dir}")
+            if step_logger:
+                step_logger.log("clone_and_scan", f"Using existing workspace at {work_dir}")
 
         detected: List[VulnerabilityItem] = []
 
@@ -410,6 +431,8 @@ class SecurityAgentNodes:
         # Helper to execute git command safely and synchronously
         async def run_git_cmd(args: List[str], error_prefix: str) -> bool:
             try:
+                if not os.path.isdir(work_dir):
+                    os.makedirs(work_dir, exist_ok=True)
                 proc = await asyncio.create_subprocess_exec(
                     *args,
                     cwd=work_dir,
@@ -425,6 +448,11 @@ class SecurityAgentNodes:
             except Exception as e:
                 logger.warning(f"{error_prefix} exception: {e}")
                 return False
+
+        # Ensure directory exists and initialized as git repository
+        os.makedirs(work_dir, exist_ok=True)
+        if not (Path(work_dir) / ".git").exists():
+            await run_git_cmd(["git", "init"], "Git init")
 
         # Remove stale .git/index.lock if present
         lock_path = Path(work_dir) / ".git" / "index.lock"

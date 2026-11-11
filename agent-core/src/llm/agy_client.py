@@ -1,7 +1,11 @@
+import os
 import asyncio
 import logging
 import shutil
+from pathlib import Path
 from typing import Optional, Dict, Any, List
+
+from ..config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -65,10 +69,18 @@ class AgyClient:
 
         logger.info(f"Dispatching query via AGY CLI: {self.cli_path} (model: {self.model}, effort: low)")
 
+        # Ensure CLI subprocess locates .gemini session tokens
+        env = os.environ.copy()
+        for candidate_home in ["/app/workspace", getattr(settings, "workspace_path", "/app/workspace"), "/root"]:
+            if (Path(candidate_home) / ".gemini").exists():
+                env["HOME"] = candidate_home
+                break
+
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE
+            stderr=asyncio.subprocess.PIPE,
+            env=env
         )
         stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=180)
 
