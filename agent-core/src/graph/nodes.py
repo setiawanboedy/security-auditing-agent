@@ -87,7 +87,7 @@ class SecurityAgentNodes:
         is_git_repo = os.path.exists(work_dir) and (Path(work_dir) / ".git").exists()
         has_files = os.path.exists(work_dir) and len(os.listdir(work_dir)) > 0
 
-        # Reset existing git repo or prepare workspace
+        # Reset existing git repo and sync latest commits from remote
         if is_git_repo:
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -104,8 +104,32 @@ class SecurityAgentNodes:
                     stderr=asyncio.subprocess.PIPE
                 )
                 await proc.communicate()
+
+                # Fetch and hard reset to latest remote commits (picks up merged PRs)
+                if repo_url.startswith(("http://", "https://", "git@")):
+                    token = getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
+                    fetch_target = repo_url
+                    match = re.search(r"github\.com[/:]([\w\-]+)/([\w\-]+)", repo_url)
+                    if match and token:
+                        c_owner, c_repo = match.group(1), match.group(2).replace(".git", "")
+                        fetch_target = f"https://x-access-token:{token}@github.com/{c_owner}/{c_repo}.git"
+
+                    proc = await asyncio.create_subprocess_exec(
+                        "git", "fetch", fetch_target, target_branch,
+                        cwd=work_dir,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE
+                    )
+                    await proc.communicate()
+                    proc = await asyncio.create_subprocess_exec(
+                        "git", "reset", "--hard", "FETCH_HEAD",
+                        cwd=work_dir,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE
+                    )
+                    await proc.communicate()
             except Exception as e:
-                logger.warning(f"Failed to reset existing git repo: {e}")
+                logger.warning(f"Failed to reset/sync existing git repo: {e}")
         elif not has_files:
             os.makedirs(work_dir, exist_ok=True)
             if repo_url.startswith(("http://", "https://", "git@")):
@@ -292,9 +316,30 @@ class SecurityAgentNodes:
             test_failure_stderr=test_stderr
         )
 
-        # Extract code inside markdown blocks if present
-        code_match = re.search(r"```(?:\w+)?\n([\s\S]*?)\n```", revised_raw)
-        revised_content = code_match.group(1) if code_match else revised_raw
+        # Extract code inside markdown blocks if present (choose the complete file block)
+        code_blocks = re.findall(r"```(?:\w+)?\n([\s\S]*?)\n```", revised_raw)
+        if code_blocks:
+            revised_content = max(code_blocks, key=lambda b: len(b.strip().splitlines()))
+        else:
+            revised_content = revised_raw.strip()
+
+        orig_lines = original_content.splitlines()
+        rev_lines = revised_content.splitlines()
+
+        # Sanity check: prevent destructive mutations that wipe out target files
+        if len(orig_lines) > 2 and len(rev_lines) == 0:
+            err = f"Synthesized patch resulted in an empty file for {active_vuln.target_file}. Aborting unsafe mutation."
+            logger.error(f"[Node 3] {err}")
+            if step_logger:
+                step_logger.fail_step("patch_generation", err)
+            return {"error_message": err}
+
+        if len(orig_lines) > 8 and len(rev_lines) < 3 and "delete" not in active_vuln.vuln_id.lower():
+            err = f"Synthesized patch discarded almost all lines ({len(rev_lines)} vs {len(orig_lines)}) for {active_vuln.target_file}. Aborting."
+            logger.error(f"[Node 3] {err}")
+            if step_logger:
+                step_logger.fail_step("patch_generation", err)
+            return {"error_message": err}
 
         # Compute diff
         diff_lines = list(difflib.unified_diff(

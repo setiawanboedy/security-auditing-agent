@@ -65,7 +65,7 @@ class AgyClient:
         cmd = [self.cli_path, "--print", full_prompt]
         if self.model:
             cmd.extend(["--model", self.model])
-        cmd.extend(["--effort", "low"])
+        cmd.extend(["--effort", "low", "--dangerously-skip-permissions"])
 
         logger.info(f"Dispatching query via AGY CLI: {self.cli_path} (model: {self.model}, effort: low)")
 
@@ -139,7 +139,8 @@ class AgyClient:
             "Your task is to fix the security vulnerability while preserving the existing code style and functionality. "
             "Follow the Rule of Least AST Mutation: touch ONLY the lines required to fix the issue or update the dependency. "
             "Do NOT add speculative code or unnecessary refactoring. "
-            "Provide the complete revised file content, wrapped in a single ``` block."
+            "CRITICAL: Output ONLY the complete revised file content wrapped in a single ``` code block. "
+            "Do NOT output conversational preamble, explanations, reasoning steps, or intermediate snippet blocks."
         )
 
         user_prompt = (

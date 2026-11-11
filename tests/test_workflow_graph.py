@@ -64,3 +64,47 @@ def test_routing_approval():
     state.human_approved = True
     assert route_approval(state) == "pr_delivery"
 
+
+@pytest.mark.asyncio
+async def test_patch_generation_extracts_complete_block_and_protects_file(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    nodes = SecurityAgentNodes()
+
+    target_file = tmp_path / "Dockerfile"
+    target_file.write_text("FROM php:8.1-fpm-alpine\nENV APP=/app\nCMD php artisan serve\n")
+
+    # Simulate LLM returning conversational text, intermediate snippet, then full revised file
+    mock_llm_response = (
+        "Here is the plan:\n"
+        "```dockerfile\n"
+        "USER www-data\n"
+        "```\n"
+        "And here is the complete revised Dockerfile:\n"
+        "```dockerfile\n"
+        "FROM php:8.1-fpm-alpine\n"
+        "ENV APP=/app\n"
+        "USER www-data\n"
+        "CMD php artisan serve\n"
+        "```\n"
+    )
+    nodes.llm.generate_code_patch = AsyncMock(return_value=mock_llm_response)
+
+    state = {
+        "work_dir": str(tmp_path),
+        "active_vuln": {
+            "vuln_id": "dockerfile.security.missing-user.missing-user",
+            "source": "semgrep",
+            "severity": "CRITICAL",
+            "target_file": "Dockerfile",
+            "description": "missing user"
+        }
+    }
+
+    result = await nodes.patch_generation_node(state)
+    assert result.get("error_message") is None
+    revised = target_file.read_text()
+    assert "USER www-data" in revised
+    assert "FROM php:8.1-fpm-alpine" in revised
+    assert "CMD php artisan serve" in revised
+
+

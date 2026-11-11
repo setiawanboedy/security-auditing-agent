@@ -96,7 +96,8 @@ class LiteLLMClient:
             "Your task is to fix the security vulnerability while preserving the existing code style and functionality. "
             "Follow the Rule of Least AST Mutation: touch ONLY the lines required to fix the issue or update the dependency. "
             "Do NOT add speculative code or unnecessary refactoring. "
-            "Provide the complete revised file content, wrapped in a single ``` block."
+            "CRITICAL: Output ONLY the complete revised file content wrapped in a single ``` code block. "
+            "Do NOT output conversational preamble, explanations, reasoning steps, or intermediate snippet blocks."
         )
 
         user_prompt = (
