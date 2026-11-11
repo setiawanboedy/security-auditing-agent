@@ -122,3 +122,4 @@ async def test_auth_session_repository_class():
 
         await repo.delete_session("github")
         mock_delete.assert_awaited_once_with("github")
+

@@ -175,3 +175,4 @@ async def restore_auth_sessions_to_runtime():
             _AGY_PROBE_CACHE["connected"] = True
             _AGY_PROBE_CACHE["last_checked"] = time.time()
             logger.info("Restored AGY OAuth authentication session from PostgreSQL.")
+

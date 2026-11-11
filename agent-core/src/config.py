@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     github_client_secret: Optional[str] = None
     github_oauth_redirect_uri: str = Field(default="http://localhost:8000/api/github/oauth/callback")
     workspace_path: str = Field(default="/app/workspace")
+    n8n_webhook_url: str = Field(default="http://n8n:5678/webhook")
     sandbox_memory_limit: str = Field(default="1024m")
     sandbox_cpu_limit: float = Field(default=1.5)
     max_repair_retries: int = Field(default=3)

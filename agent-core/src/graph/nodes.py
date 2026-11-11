@@ -425,8 +425,14 @@ class SecurityAgentNodes:
         active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
 
         # If n8n webhook URL is set, dispatch notification
-        n8n_url = os.environ.get("WEBHOOK_URL")
-        if n8n_url and active_vuln:
+        n8n_raw = getattr(settings, "n8n_webhook_url", None) or os.environ.get("N8N_WEBHOOK_URL") or os.environ.get("WEBHOOK_URL") or "http://n8n:5678/webhook"
+        if n8n_raw and active_vuln:
+            n8n_clean = n8n_raw.rstrip('/')
+            if not n8n_clean.endswith('/webhook') and not n8n_clean.endswith('/webhook-test'):
+                webhook_endpoint = f"{n8n_clean}/webhook/security-bot-approval"
+            else:
+                webhook_endpoint = f"{n8n_clean}/security-bot-approval"
+
             payload = {
                 "repo_name": state.get("repo_name"),
                 "vuln_id": active_vuln.vuln_id,
@@ -437,9 +443,10 @@ class SecurityAgentNodes:
             }
             try:
                 async with httpx.AsyncClient(timeout=10.0) as client:
-                    await client.post(f"{n8n_url.rstrip('/')}/security-bot-approval", json=payload)
+                    await client.post(webhook_endpoint, json=payload)
+                    logger.info(f"Dispatched HITL notification to n8n webhook: {webhook_endpoint}")
             except Exception as e:
-                logger.warning(f"Could not reach n8n approval webhook: {e}")
+                logger.warning(f"Could not reach n8n approval webhook ({webhook_endpoint}): {e}")
 
         auto_approve = os.environ.get("AUTO_APPROVE", "true").lower() in ("true", "1", "yes")
         is_verified = state.get("is_verified", False)
