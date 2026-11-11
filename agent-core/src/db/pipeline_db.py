@@ -199,3 +199,38 @@ async def load_pipeline_runs(limit: int = 100) -> List[Dict[str, Any]]:
 
     return runs
 
+
+async def delete_pipeline_run(run_id: str) -> bool:
+    """Delete a specific pipeline run from PostgreSQL."""
+    pool = await get_db_pool()
+    if not pool:
+        return False
+    try:
+        async with pool.acquire() as conn:
+            res = await conn.execute("DELETE FROM pipeline_runs WHERE run_id = $1;", run_id)
+            return "DELETE 1" in res
+    except Exception as e:
+        logger.warning(f"Failed to delete pipeline run {run_id} from PostgreSQL: {e}")
+        return False
+
+
+async def clear_finished_pipeline_runs() -> int:
+    """Delete all non-active (completed, failed, stopped, pr_merged, pr_closed) pipeline runs."""
+    pool = await get_db_pool()
+    if not pool:
+        return 0
+    try:
+        async with pool.acquire() as conn:
+            res = await conn.execute("""
+                DELETE FROM pipeline_runs 
+                WHERE status NOT IN ('RUNNING', 'QUEUED');
+            """)
+            parts = res.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                return int(parts[1])
+            return 0
+    except Exception as e:
+        logger.warning(f"Failed to clear finished pipeline runs from PostgreSQL: {e}")
+        return 0
+
+

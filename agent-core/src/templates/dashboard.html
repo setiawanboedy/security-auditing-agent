@@ -563,34 +563,25 @@
         </div>
 
         <!-- Section 3: GitHub Actions Style Real-Time Step Pipeline & Terminal Logs -->
-        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-sm space-y-6">
-            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+            <!-- Header Bar -->
+            <div class="p-5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-4 bg-slate-950/40">
                 <div>
                     <h2 class="text-base font-bold text-white flex items-center gap-2">
-                        <!-- List / Actions SVG -->
+                        <!-- GitHub Actions SVG -->
                         <svg class="w-5 h-5 text-blue-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
                             <rect x="8" y="2" width="8" height="4" rx="1" ry="1"/>
                         </svg>
                         <span>Pipeline Execution & Real-Time Logs</span>
                     </h2>
-                    <p class="text-xs text-slate-400">Live step progress with expandable execution logs formatted like GitHub Actions</p>
+                    <p class="text-xs text-slate-400">GitHub Actions-style workflow inspector with split navigation and live terminal console</p>
                 </div>
-                <div class="flex items-center gap-2">
-                    <!-- Run Selector Dropdown if multiple runs exist -->
-                    <template x-if="runs && runs.length > 1">
-                        <select :value="activeRunId" @change="selectRun($event.target.value)"
-                                class="text-xs bg-slate-950 text-slate-300 border border-slate-700 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-blue-500">
-                            <template x-for="r in runs" :key="r.run_id">
-                                <option :value="r.run_id" :selected="r.run_id === (activeRun ? activeRun.run_id : '')"
-                                        x-text="r.repo_name + ' (' + r.run_id + ') - ' + r.status"></option>
-                            </template>
-                        </select>
-                    </template>
-                    <span x-show="activeRun && activeRun.status === 'RUNNING'" class="flex items-center gap-1.5 text-xs text-blue-400">
-                        <span class="w-2 h-2 rounded-full bg-blue-400 animate-ping"></span> Live Log
+                <div class="flex items-center gap-3">
+                    <span x-show="activeRun && (activeRun.status === 'RUNNING' || activeRun.status === 'QUEUED')" class="flex items-center gap-1.5 text-xs text-blue-400 bg-blue-500/10 border border-blue-500/20 px-2.5 py-1 rounded-full">
+                        <span class="w-2 h-2 rounded-full bg-blue-400 animate-ping"></span> Live Streaming
                     </span>
-                    <button @click="fetchRuns()" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-lg border border-slate-700 transition flex items-center gap-1.5">
+                    <button @click="fetchRuns()" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-lg border border-slate-700 transition flex items-center gap-1.5 shadow-sm">
                         <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
                             <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
@@ -600,215 +591,329 @@
                 </div>
             </div>
 
-            <!-- Empty State -->
-            <div x-show="!activeRun" class="py-14 text-center text-slate-500 space-y-3">
-                <div class="w-12 h-12 mx-auto rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500">
-                    <svg class="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                    </svg>
-                </div>
-                <div class="space-y-1">
-                    <p class="text-sm font-medium text-slate-300">No audit pipeline runs yet.</p>
-                    <p class="text-xs text-slate-500">Select a repository above and click "Run Full Autonomous Audit & Fix".</p>
-                </div>
-            </div>
-
-            <!-- Active Run Details -->
-            <div x-show="activeRun" class="space-y-5">
-
-                <!-- Run Meta Header -->
-                <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div class="flex items-center gap-3">
-                        <div class="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-sm font-bold text-slate-300">
-                            <svg class="w-4 h-4 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>
-                            </svg>
+            <!-- Two-Column Master-Detail Layout -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-800 min-h-[640px]">
+                
+                <!-- Left Column: Workflow Runs Navigation Sidebar (col-span-4) -->
+                <div class="lg:col-span-4 bg-slate-950/60 p-4 space-y-3 flex flex-col justify-between">
+                    <div class="space-y-3">
+                        <div class="flex items-center justify-between">
+                            <span class="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                                <span>Workflow Runs</span>
+                                <span class="bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded-full text-[10px] font-mono" x-text="runs.length"></span>
+                            </span>
+                            <button type="button" @click="clearFinishedRuns()" :disabled="isClearingRuns || runs.length === 0"
+                                    class="text-[11px] text-slate-400 hover:text-rose-400 transition flex items-center gap-1 disabled:opacity-40"
+                                    title="Prune finished, stopped, and failed runs">
+                                <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                                <span x-text="isClearingRuns ? 'Clearing...' : 'Clear Finished'"></span>
+                            </button>
                         </div>
-                        <div>
-                            <div class="flex items-center gap-2">
-                                <span class="font-bold text-sm text-white" x-text="activeRun ? activeRun.repo_name : ''"></span>
-                                <span class="text-xs font-mono text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800" x-text="activeRun ? activeRun.run_id : ''"></span>
-                                <span class="text-xs text-slate-500" x-text="activeRun ? 'branch: ' + activeRun.target_branch : ''"></span>
-                            </div>
-                            <div class="text-xs text-slate-400 mt-0.5 truncate max-w-lg" x-text="activeRun ? activeRun.repo_url : ''"></div>
+
+                        <!-- Search Filter Box -->
+                        <div class="relative">
+                            <input type="text" x-model="runsFilterQuery" placeholder="Filter runs by repo or ID..."
+                                   class="w-full text-xs bg-slate-900 border border-slate-700/80 rounded-lg pl-8 pr-3 py-1.5 text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500">
+                            <svg class="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                         </div>
-                    </div>
 
-                    <div class="flex items-center gap-2">
-                        <!-- Status Badge -->
-                        <span :class="{
-                            'bg-blue-500/10 text-blue-400 border-blue-500/20': activeRun && activeRun.status === 'RUNNING',
-                            'bg-amber-500/10 text-amber-400 border-amber-500/20': activeRun && activeRun.status === 'QUEUED',
-                            'bg-emerald-500/10 text-emerald-400 border-emerald-500/20': activeRun && (activeRun.status === 'COMPLETED' || activeRun.status === 'PR_CREATED'),
-                            'bg-purple-500/10 text-purple-400 border-purple-500/20': activeRun && activeRun.status === 'PR_MERGED',
-                            'bg-slate-500/10 text-slate-400 border-slate-500/20': activeRun && activeRun.status === 'PR_CLOSED',
-                            'bg-red-500/10 text-red-400 border-red-500/20': activeRun && activeRun.status === 'FAILED',
-                            'bg-rose-500/10 text-rose-400 border-rose-500/20': activeRun && activeRun.status === 'STOPPED'
-                        }" class="text-xs font-semibold px-3 py-1 rounded-full border flex items-center gap-1.5">
-                            <svg x-show="activeRun && activeRun.status === 'RUNNING'" class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
-                            <svg x-show="activeRun && (activeRun.status === 'COMPLETED' || activeRun.status === 'PR_CREATED' || activeRun.status === 'PR_MERGED')" class="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                            <svg x-show="activeRun && activeRun.status === 'FAILED'" class="w-3.5 h-3.5 text-red-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                            <svg x-show="activeRun && activeRun.status === 'STOPPED'" class="w-3.5 h-3.5 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
-                            <span x-text="activeRun ? activeRun.status : ''"></span>
-                        </span>
-
-                        <!-- Stop Pipeline Button -->
-                        <button type="button"
-                                x-show="activeRun && (activeRun.status === 'RUNNING' || activeRun.status === 'QUEUED')"
-                                x-cloak
-                                @click="stopPipeline(activeRun.run_id)"
-                                :disabled="isStopping"
-                                class="bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 text-xs font-medium px-3 py-1 rounded-full transition flex items-center gap-1.5 shadow-sm disabled:opacity-50">
-                            <svg x-show="!isStopping" class="w-3 h-3 text-rose-400" viewBox="0 0 24 24" fill="currentColor">
-                                <rect x="5" y="5" width="14" height="14" rx="2"/>
-                            </svg>
-                            <svg x-show="isStopping" class="animate-spin w-3 h-3 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
-                            <span x-text="isStopping ? 'Stopping...' : 'Stop Pipeline'"></span>
-                        </button>
-                    </div>
-                </div>
-
-                <!-- Delivered Pull Request Banner -->
-                <div x-show="activeRun && activeRun.pr_url" x-cloak
-                     class="p-4 rounded-xl flex items-center justify-between"
-                     :class="activeRun && activeRun.status === 'PR_MERGED' ? 'bg-purple-950/40 border border-purple-500/40' : 'bg-emerald-950/40 border border-emerald-500/40'">
-                    <div class="flex items-center gap-3">
-                        <div class="w-9 h-9 rounded-xl flex items-center justify-center"
-                             :class="activeRun && activeRun.status === 'PR_MERGED' ? 'bg-purple-500/20 border border-purple-500/30 text-purple-400' : 'bg-emerald-500/20 border border-emerald-500/30 text-emerald-400'">
-                            <!-- Git Pull Request SVG -->
-                            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/>
-                            </svg>
+                        <!-- Status Filter Pills -->
+                        <div class="flex items-center gap-1 overflow-x-auto pb-1 text-[11px] font-medium no-scrollbar">
+                            <button type="button" @click="runsStatusFilter = 'all'"
+                                    :class="runsStatusFilter === 'all' ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'"
+                                    class="px-2.5 py-1 rounded-md transition whitespace-nowrap">All</button>
+                            <button type="button" @click="runsStatusFilter = 'running'"
+                                    :class="runsStatusFilter === 'running' ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'"
+                                    class="px-2.5 py-1 rounded-md transition whitespace-nowrap">Running</button>
+                            <button type="button" @click="runsStatusFilter = 'pr'"
+                                    :class="runsStatusFilter === 'pr' ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'"
+                                    class="px-2.5 py-1 rounded-md transition whitespace-nowrap">PR</button>
+                            <button type="button" @click="runsStatusFilter = 'completed'"
+                                    :class="runsStatusFilter === 'completed' ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'"
+                                    class="px-2.5 py-1 rounded-md transition whitespace-nowrap">Completed</button>
+                            <button type="button" @click="runsStatusFilter = 'failed'"
+                                    :class="runsStatusFilter === 'failed' ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'"
+                                    class="px-2.5 py-1 rounded-md transition whitespace-nowrap">Failed</button>
                         </div>
-                        <div>
-                            <div class="font-bold text-sm"
-                                 :class="activeRun && activeRun.status === 'PR_MERGED' ? 'text-purple-200' : 'text-emerald-200'"
-                                 x-text="activeRun && activeRun.status === 'PR_MERGED' ? 'Pull Request Merged into Main' : 'Pull Request Created & Verified'"></div>
-                            <div class="text-xs"
-                                 :class="activeRun && activeRun.status === 'PR_MERGED' ? 'text-purple-300' : 'text-emerald-400'"
-                                 x-text="activeRun && activeRun.status === 'PR_MERGED' ? 'Remediation successfully merged to production branch.' : 'Sandbox tests passed under --network none isolation.'"></div>
-                        </div>
-                    </div>
-                    <a :href="activeRun ? activeRun.pr_url : '#'" target="_blank"
-                       class="font-medium text-xs py-2 px-4 rounded-xl shadow transition flex items-center gap-1.5"
-                       :class="activeRun && activeRun.status === 'PR_MERGED' ? 'bg-purple-600 hover:bg-purple-500 text-white' : 'bg-emerald-600 hover:bg-emerald-500 text-white'">
-                        <span>View Pull Request on GitHub</span>
-                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>
-                        </svg>
-                    </a>
-                </div>
 
-                <!-- Clean Repository / Suppressed Findings Banner -->
-                <div x-show="activeRun && activeRun.status === 'COMPLETED' && !activeRun.pr_url" x-cloak
-                     class="p-4 bg-slate-900/60 border border-slate-700/60 rounded-xl flex items-center justify-between">
-                    <div class="flex items-center gap-3">
-                        <div class="w-9 h-9 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
-                            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                                <polyline points="9 12 11 14 15 10"/>
-                            </svg>
-                        </div>
-                        <div>
-                            <div class="font-bold text-sm text-slate-200">Security Audit Completed - No Actionable Patch Required</div>
-                            <div class="text-xs text-slate-400">No reachable vulnerabilities found in active application code. Unused or dead dependencies were suppressed.</div>
-                        </div>
-                    </div>
-                    <span class="text-xs font-semibold px-3 py-1 rounded-full border bg-emerald-500/10 text-emerald-400 border-emerald-500/20">
-                        Zero Exploit Surface
-                    </span>
-                </div>
-
-                <!-- GitHub Actions Style Accordion Steps -->
-                <div class="space-y-2.5">
-                    <template x-for="(step, index) in (activeRun ? activeRun.steps : [])" :key="step.id">
-                        <div class="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/80 transition">
-
-                            <!-- Step Header (Click to Expand/Collapse) -->
-                            <button type="button"
-                                    @click="toggleStep(step.id)"
-                                    class="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-slate-900/60 transition">
-                                <div class="flex items-center gap-3">
+                        <!-- Runs List Cards (Vertical Scrollable) -->
+                        <div class="overflow-y-auto max-h-[600px] space-y-1.5 pr-1 terminal-scroll">
+                            <template x-for="r in filteredRuns" :key="r.run_id">
+                                <div @click="selectRun(r.run_id)"
+                                     :class="activeRun && activeRun.run_id === r.run_id ? 'border-l-4 border-l-blue-500 bg-slate-800 text-white shadow-sm border-r border-t border-b border-slate-700' : 'bg-slate-900/60 border border-slate-800/80 text-slate-300 hover:bg-slate-850 hover:text-white'"
+                                     class="p-2.5 rounded-lg cursor-pointer transition flex items-start gap-2.5">
+                                    
                                     <!-- Status Icon -->
-                                    <div class="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold"
-                                         :class="{
-                                             'bg-blue-500/20 text-blue-400 border border-blue-500/30': step.status === 'in_progress',
-                                             'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30': step.status === 'completed',
-                                             'bg-red-500/20 text-red-400 border border-red-500/30': step.status === 'failed',
-                                             'bg-slate-800 text-slate-400 border border-slate-700': step.status === 'skipped',
-                                             'bg-slate-800 text-slate-500 border border-slate-700': step.status === 'queued'
-                                         }">
-                                        <svg x-show="step.status === 'in_progress'" class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
-                                        <svg x-show="step.status === 'completed'" class="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                                        <svg x-show="step.status === 'failed'" class="w-3.5 h-3.5 text-red-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                                        <svg x-show="step.status === 'skipped'" class="w-3.5 h-3.5 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
-                                        <span x-show="step.status === 'queued'" class="w-2 h-2 rounded-full bg-slate-600"></span>
+                                    <div class="mt-0.5 shrink-0">
+                                        <svg x-show="r.status === 'RUNNING'" class="animate-spin w-4 h-4 text-blue-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
+                                        <svg x-show="r.status === 'QUEUED'" class="w-4 h-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                                        <svg x-show="r.status === 'COMPLETED' || r.status === 'PR_CREATED'" class="w-4 h-4 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                                        <svg x-show="r.status === 'PR_MERGED'" class="w-4 h-4 text-purple-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
+                                        <svg x-show="r.status === 'FAILED'" class="w-4 h-4 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                                        <svg x-show="r.status === 'STOPPED' || r.status === 'PR_CLOSED'" class="w-4 h-4 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
                                     </div>
 
-                                    <div>
-                                        <span class="text-xs font-semibold text-white" x-text="step.name"></span>
-                                        <span x-show="step.status === 'in_progress'" class="text-[10px] text-blue-400 ml-2 animate-pulse">Running...</span>
-                                        <span x-show="step.status === 'skipped'" class="text-[10px] text-slate-400 ml-2 font-mono">(Skipped - No Action Needed)</span>
+                                    <!-- Text Info -->
+                                    <div class="flex-1 min-w-0">
+                                        <div class="flex items-center justify-between gap-1">
+                                            <div class="text-xs font-bold truncate text-slate-100" x-text="r.repo_name"></div>
+                                            <span class="text-[9px] font-mono shrink-0 px-1.5 py-0.5 rounded font-semibold uppercase tracking-wider"
+                                                  :class="{
+                                                      'bg-emerald-500/10 text-emerald-400': r.status === 'COMPLETED' || r.status === 'PR_CREATED',
+                                                      'bg-purple-500/10 text-purple-400': r.status === 'PR_MERGED',
+                                                      'bg-blue-500/10 text-blue-400': r.status === 'RUNNING',
+                                                      'bg-amber-500/10 text-amber-400': r.status === 'QUEUED',
+                                                      'bg-rose-500/10 text-rose-400': r.status === 'FAILED',
+                                                      'bg-slate-800 text-slate-400': r.status === 'STOPPED' || r.status === 'PR_CLOSED'
+                                                  }"
+                                                  x-text="r.status"></span>
+                                        </div>
+                                        <div class="flex items-center gap-2 mt-1 text-[11px] text-slate-400">
+                                            <span class="font-mono text-slate-400 truncate" x-text="r.run_id"></span>
+                                            <span class="text-slate-600">|</span>
+                                            <span class="truncate text-slate-400" x-text="r.target_branch || 'main'"></span>
+                                        </div>
                                     </div>
                                 </div>
+                            </template>
 
-                                <div class="flex items-center gap-3">
-                                    <span class="font-mono text-xs text-slate-400" x-text="step.duration"></span>
-                                    <svg class="w-4 h-4 text-slate-500 transform transition-transform"
-                                         :class="isStepExpanded(step.id) ? 'rotate-180' : ''"
-                                         viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <polyline points="6 9 12 15 18 9"/>
+                            <div x-show="filteredRuns.length === 0" class="py-12 text-center text-xs text-slate-500 italic">
+                                No workflow runs match your filter.
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Right Column: Detail & GitHub Actions Console (col-span-8) -->
+                <div class="lg:col-span-8 p-5 space-y-5 bg-slate-900">
+
+                    <!-- Empty State if no runs -->
+                    <div x-show="!activeRun" class="py-20 text-center text-slate-500 space-y-3">
+                        <div class="w-12 h-12 mx-auto rounded-full bg-slate-950 border border-slate-800 flex items-center justify-center text-slate-500">
+                            <svg class="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                            </svg>
+                        </div>
+                        <div class="space-y-1">
+                            <p class="text-sm font-medium text-slate-300">No active run selected.</p>
+                            <p class="text-xs text-slate-500">Select a workflow run from the left sidebar or start a new scan above.</p>
+                        </div>
+                    </div>
+
+                    <!-- Active Run Details -->
+                    <div x-show="activeRun" class="space-y-5">
+
+                        <!-- Run Meta Header -->
+                        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                            <div class="flex items-center gap-3">
+                                <div class="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-sm font-bold text-slate-300">
+                                    <svg class="w-4 h-4 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>
                                     </svg>
                                 </div>
-                            </button>
-
-                            <!-- Step Body: Dark Terminal Log Viewer (#0d1117) -->
-                            <div x-show="isStepExpanded(step.id)" x-cloak
-                                 class="border-t border-slate-800/80 bg-[#0d1117] p-4 text-xs font-mono terminal-scroll max-h-72 overflow-y-auto space-y-1">
-
-                                <template x-if="step.logs && step.logs.length > 0">
-                                    <div class="space-y-1">
-                                        <template x-for="(logLine, logIdx) in step.logs" :key="logIdx">
-                                            <div class="leading-relaxed whitespace-pre-wrap break-all"
-                                                 :class="{
-                                                     'text-emerald-400': logLine.includes('[OK]') || logLine.startsWith('+'),
-                                                     'text-red-400': logLine.includes('[ERROR]') || logLine.startsWith('-'),
-                                                     'text-amber-300': logLine.includes('[WARN]'),
-                                                     'text-blue-300': logLine.includes('[INFO]'),
-                                                     'text-slate-300': !logLine.includes('[')
-                                                 }"
-                                                 x-text="logLine">
-                                            </div>
-                                        </template>
+                                <div>
+                                    <div class="flex items-center gap-2">
+                                        <span class="font-bold text-sm text-white" x-text="activeRun ? activeRun.repo_name : ''"></span>
+                                        <span class="text-xs font-mono text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800" x-text="activeRun ? activeRun.run_id : ''"></span>
+                                        <span class="text-xs text-slate-500" x-text="activeRun ? 'branch: ' + activeRun.target_branch : ''"></span>
                                     </div>
-                                </template>
-
-                                <template x-if="!step.logs || step.logs.length === 0">
-                                    <div class="text-slate-600 italic py-2">
-                                        <span x-show="step.status === 'queued'">Waiting in queue for previous steps to complete...</span>
-                                        <span x-show="step.status === 'in_progress'">Initializing step execution...</span>
-                                        <span x-show="step.status === 'completed'">Step completed without log output.</span>
-                                        <span x-show="step.status === 'skipped'">Step skipped: No actionable vulnerabilities required remediation.</span>
-                                    </div>
-                                </template>
+                                    <div class="text-xs text-slate-400 mt-0.5 truncate max-w-lg" x-text="activeRun ? activeRun.repo_url : ''"></div>
+                                </div>
                             </div>
 
-                        </div>
-                    </template>
-                </div>
+                            <div class="flex items-center gap-2">
+                                <!-- Status Badge -->
+                                <span :class="{
+                                    'bg-blue-500/10 text-blue-400 border-blue-500/20': activeRun && activeRun.status === 'RUNNING',
+                                    'bg-amber-500/10 text-amber-400 border-amber-500/20': activeRun && activeRun.status === 'QUEUED',
+                                    'bg-emerald-500/10 text-emerald-400 border-emerald-500/20': activeRun && (activeRun.status === 'COMPLETED' || activeRun.status === 'PR_CREATED'),
+                                    'bg-purple-500/10 text-purple-400 border-purple-500/20': activeRun && activeRun.status === 'PR_MERGED',
+                                    'bg-slate-500/10 text-slate-400 border-slate-500/20': activeRun && activeRun.status === 'PR_CLOSED',
+                                    'bg-red-500/10 text-red-400 border-red-500/20': activeRun && activeRun.status === 'FAILED',
+                                    'bg-rose-500/10 text-rose-400 border-rose-500/20': activeRun && activeRun.status === 'STOPPED'
+                                }" class="text-xs font-semibold px-3 py-1 rounded-full border flex items-center gap-1.5">
+                                    <svg x-show="activeRun && activeRun.status === 'RUNNING'" class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
+                                    <svg x-show="activeRun && (activeRun.status === 'COMPLETED' || activeRun.status === 'PR_CREATED' || activeRun.status === 'PR_MERGED')" class="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                                    <svg x-show="activeRun && activeRun.status === 'FAILED'" class="w-3.5 h-3.5 text-red-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                                    <svg x-show="activeRun && (activeRun.status === 'STOPPED' || activeRun.status === 'PR_CLOSED')" class="w-3.5 h-3.5 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
+                                    <span x-text="activeRun ? activeRun.status : ''"></span>
+                                </span>
 
-                <!-- Recent Runs Switcher (if more than 1 run) -->
-                <div x-show="runs.length > 1" class="pt-4 border-t border-slate-800">
-                    <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Previous Runs</h3>
-                    <div class="flex flex-wrap gap-2">
-                        <template x-for="r in runs" :key="r.run_id">
-                            <button type="button" @click="activeRunId = r.run_id"
-                                    :class="activeRunId === r.run_id ? 'bg-blue-600/30 border-blue-500/50 text-white' : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'"
-                                    class="px-3 py-1.5 rounded-lg border text-xs font-mono flex items-center gap-1.5 transition">
-                                <span x-text="r.repo_name"></span>
-                                <span class="text-[10px] opacity-70" x-text="'(' + r.status + ')'"></span>
-                            </button>
-                        </template>
+                                <!-- Stop Pipeline Button -->
+                                <button type="button"
+                                        x-show="activeRun && (activeRun.status === 'RUNNING' || activeRun.status === 'QUEUED')"
+                                        x-cloak
+                                        @click="stopPipeline(activeRun.run_id)"
+                                        :disabled="isStopping"
+                                        class="bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 text-xs font-medium px-3 py-1 rounded-full transition flex items-center gap-1.5 shadow-sm disabled:opacity-50">
+                                    <svg x-show="!isStopping" class="w-3 h-3 text-rose-400" viewBox="0 0 24 24" fill="currentColor">
+                                        <rect x="5" y="5" width="14" height="14" rx="2"/>
+                                    </svg>
+                                    <svg x-show="isStopping" class="animate-spin w-3 h-3 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
+                                    <span x-text="isStopping ? 'Stopping...' : 'Stop Pipeline'"></span>
+                                </button>
+
+                                <!-- Delete Single Run Button -->
+                                <button type="button"
+                                        x-show="activeRun && activeRun.status !== 'RUNNING' && activeRun.status !== 'QUEUED'"
+                                        x-cloak
+                                        @click="deleteRun(activeRun.run_id)"
+                                        class="text-slate-500 hover:text-rose-400 border border-slate-800 hover:border-rose-500/30 bg-slate-900 p-1.5 rounded-lg transition"
+                                        title="Delete this run">
+                                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Delivered Pull Request Banner -->
+                        <div x-show="activeRun && activeRun.pr_url" x-cloak
+                             class="p-4 rounded-xl flex items-center justify-between"
+                             :class="activeRun && activeRun.status === 'PR_MERGED' ? 'bg-purple-950/40 border border-purple-500/40' : 'bg-emerald-950/40 border border-emerald-500/40'">
+                            <div class="flex items-center gap-3">
+                                <div class="w-9 h-9 rounded-xl flex items-center justify-center"
+                                     :class="activeRun && activeRun.status === 'PR_MERGED' ? 'bg-purple-500/20 border border-purple-500/30 text-purple-400' : 'bg-emerald-500/20 border border-emerald-500/30 text-emerald-400'">
+                                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/>
+                                    </svg>
+                                </div>
+                                <div>
+                                    <div class="font-bold text-sm"
+                                         :class="activeRun && activeRun.status === 'PR_MERGED' ? 'text-purple-200' : 'text-emerald-200'"
+                                         x-text="activeRun && activeRun.status === 'PR_MERGED' ? 'Pull Request Merged into Main' : 'Pull Request Created & Verified'"></div>
+                                    <div class="text-xs"
+                                         :class="activeRun && activeRun.status === 'PR_MERGED' ? 'text-purple-300' : 'text-emerald-400'"
+                                         x-text="activeRun && activeRun.status === 'PR_MERGED' ? 'Remediation successfully merged to production branch.' : 'Sandbox tests passed under --network none isolation.'"></div>
+                                </div>
+                            </div>
+                            <a :href="activeRun ? activeRun.pr_url : '#'" target="_blank"
+                               class="font-medium text-xs py-2 px-4 rounded-xl shadow transition flex items-center gap-1.5"
+                               :class="activeRun && activeRun.status === 'PR_MERGED' ? 'bg-purple-600 hover:bg-purple-500 text-white' : 'bg-emerald-600 hover:bg-emerald-500 text-white'">
+                                <span>View Pull Request on GitHub</span>
+                                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>
+                                </svg>
+                            </a>
+                        </div>
+
+                        <!-- Clean Repository / Suppressed Findings Banner -->
+                        <div x-show="activeRun && activeRun.status === 'COMPLETED' && !activeRun.pr_url" x-cloak
+                             class="p-4 bg-slate-900/60 border border-slate-700/60 rounded-xl flex items-center justify-between">
+                            <div class="flex items-center gap-3">
+                                <div class="w-9 h-9 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
+                                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                                        <polyline points="9 12 11 14 15 10"/>
+                                    </svg>
+                                </div>
+                                <div>
+                                    <div class="font-bold text-sm text-slate-200">Security Audit Completed - No Actionable Patch Required</div>
+                                    <div class="text-xs text-slate-400">No reachable vulnerabilities found in active application code. Unused or dead dependencies were suppressed.</div>
+                                </div>
+                            </div>
+                            <span class="text-xs font-semibold px-3 py-1 rounded-full border bg-emerald-500/10 text-emerald-400 border-emerald-500/20">
+                                Zero Exploit Surface
+                            </span>
+                        </div>
+
+                        <!-- Step Execution Stepper List (GitHub Actions Style) -->
+                        <div class="space-y-3">
+                            <template x-for="(step, index) in (activeRun ? activeRun.steps : [])" :key="step.id">
+                                <div class="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/80 transition">
+
+                                    <!-- Step Header (Click to Expand/Collapse) -->
+                                    <button type="button"
+                                            @click="toggleStep(step.id)"
+                                            class="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-slate-900/60 transition">
+                                        <div class="flex items-center gap-3">
+                                            <!-- Status Icon -->
+                                            <div class="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold"
+                                                 :class="{
+                                                     'bg-blue-500/20 text-blue-400 border border-blue-500/30': step.status === 'in_progress',
+                                                     'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30': step.status === 'completed',
+                                                     'bg-red-500/20 text-red-400 border border-red-500/30': step.status === 'failed',
+                                                     'bg-slate-800 text-slate-400 border border-slate-700': step.status === 'skipped',
+                                                     'bg-slate-800 text-slate-500 border border-slate-700': step.status === 'queued'
+                                                 }">
+                                                <svg x-show="step.status === 'in_progress'" class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
+                                                <svg x-show="step.status === 'completed'" class="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                                                <svg x-show="step.status === 'failed'" class="w-3.5 h-3.5 text-red-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                                                <svg x-show="step.status === 'skipped'" class="w-3.5 h-3.5 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
+                                                <span x-show="step.status === 'queued'" class="w-2 h-2 rounded-full bg-slate-600"></span>
+                                            </div>
+
+                                            <div>
+                                                <span class="text-xs font-semibold text-white" x-text="step.name"></span>
+                                                <span x-show="step.status === 'in_progress'" class="text-[10px] text-blue-400 ml-2 animate-pulse">Running...</span>
+                                                <span x-show="step.status === 'skipped'" class="text-[10px] text-slate-400 ml-2 font-mono">(Skipped - No Action Needed)</span>
+                                            </div>
+                                        </div>
+
+                                        <div class="flex items-center gap-3">
+                                            <span class="font-mono text-xs text-slate-400" x-text="step.duration"></span>
+                                            <svg class="w-4 h-4 text-slate-500 transform transition-transform"
+                                                 :class="isStepExpanded(step.id) ? 'rotate-180' : ''"
+                                                 viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <polyline points="6 9 12 15 18 9"/>
+                                            </svg>
+                                        </div>
+                                    </button>
+
+                                    <!-- Step Body: Dark Terminal Log Viewer (#0d1117) with Line Numbers Gutter -->
+                                    <div x-show="isStepExpanded(step.id)" x-cloak
+                                         class="border-t border-slate-800/80 bg-[#0d1117]">
+                                        <!-- Terminal Toolbar -->
+                                        <div class="flex items-center justify-between px-4 py-1.5 bg-[#161b22] border-b border-slate-800/80 text-[11px] text-slate-400">
+                                            <span class="font-mono text-slate-400" x-text="(step.logs ? step.logs.length : 0) + ' log lines'"></span>
+                                            <button type="button" @click="copyStepLogs(step)"
+                                                    class="hover:text-white transition flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300">
+                                                <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                                                <span>Copy Logs</span>
+                                            </button>
+                                        </div>
+
+                                        <!-- Log Container with Line Numbers Gutter -->
+                                        <div class="p-3 text-xs font-mono terminal-scroll max-h-80 overflow-y-auto">
+                                            <template x-if="step.logs && step.logs.length > 0">
+                                                <div class="flex">
+                                                    <!-- Line Numbers Gutter -->
+                                                    <div class="select-none text-slate-600 text-right pr-3 border-r border-slate-800/80 space-y-0.5 shrink-0 font-mono text-[11px]">
+                                                        <template x-for="(logLine, logIdx) in step.logs" :key="logIdx">
+                                                            <div x-text="logIdx + 1"></div>
+                                                        </template>
+                                                    </div>
+                                                    <!-- Log Text -->
+                                                    <div class="pl-3 space-y-0.5 flex-1 min-w-0">
+                                                        <template x-for="(logLine, logIdx) in step.logs" :key="logIdx">
+                                                            <div class="leading-relaxed whitespace-pre-wrap break-all"
+                                                                 :class="{
+                                                                     'text-emerald-400': logLine.includes('[OK]') || logLine.startsWith('+'),
+                                                                     'text-red-400': logLine.includes('[ERROR]') || logLine.startsWith('-'),
+                                                                     'text-amber-300': logLine.includes('[WARN]'),
+                                                                     'text-blue-300': logLine.includes('[INFO]'),
+                                                                     'text-slate-300': !logLine.includes('[')
+                                                                 }"
+                                                                 x-text="logLine">
+                                                            </div>
+                                                        </template>
+                                                    </div>
+                                                </div>
+                                            </template>
+
+                                            <template x-if="!step.logs || step.logs.length === 0">
+                                                <div class="text-slate-600 italic py-2">
+                                                    <span x-show="step.status === 'queued'">Waiting in queue for previous steps to complete...</span>
+                                                    <span x-show="step.status === 'in_progress'">Initializing step execution...</span>
+                                                    <span x-show="step.status === 'completed'">Step completed without log output.</span>
+                                                    <span x-show="step.status === 'skipped'">Step skipped: No actionable vulnerabilities required remediation.</span>
+                                                </div>
+                                            </template>
+                                        </div>
+                                    </div>
+
+                                </div>
+                            </template>
+                        </div>
+
                     </div>
                 </div>
 
@@ -852,6 +957,9 @@
                 runs: [],
                 activeRunId: null,
                 expandedSteps: {},
+                runsFilterQuery: '',
+                runsStatusFilter: 'all',
+                isClearingRuns: false,
 
                 get activeRun() {
                     if (!this.runs || this.runs.length === 0) return null;
@@ -860,6 +968,29 @@
                         if (found) return found;
                     }
                     return this.runs[this.runs.length - 1];
+                },
+
+                get filteredRuns() {
+                    let list = this.runs || [];
+                    if (this.runsStatusFilter !== 'all') {
+                        list = list.filter(r => {
+                            if (this.runsStatusFilter === 'running') return r.status === 'RUNNING' || r.status === 'QUEUED';
+                            if (this.runsStatusFilter === 'pr') return r.status === 'PR_CREATED' || r.status === 'PR_MERGED';
+                            if (this.runsStatusFilter === 'completed') return r.status === 'COMPLETED';
+                            if (this.runsStatusFilter === 'failed') return r.status === 'FAILED' || r.status === 'STOPPED';
+                            return true;
+                        });
+                    }
+                    if (this.runsFilterQuery) {
+                        const q = this.runsFilterQuery.toLowerCase();
+                        list = list.filter(r =>
+                            (r.repo_name && r.repo_name.toLowerCase().includes(q)) ||
+                            (r.run_id && r.run_id.toLowerCase().includes(q)) ||
+                            (r.branch && r.branch.toLowerCase().includes(q)) ||
+                            (r.status && r.status.toLowerCase().includes(q))
+                        );
+                    }
+                    return list.slice().reverse();
                 },
 
                 get filteredRepos() {
@@ -1221,6 +1352,58 @@
                         }
                     }
                     return false;
+                },
+
+                copyStepLogs(step) {
+                    if (!step || !step.logs || step.logs.length === 0) return;
+                    const text = step.logs.join('\n');
+                    navigator.clipboard.writeText(text).then(() => {
+                        this.scanNotification = `Logs for '${step.name}' copied to clipboard.`;
+                    }).catch(err => {
+                        console.error('Failed to copy logs: ', err);
+                    });
+                },
+
+                async deleteRun(runId) {
+                    if (!runId) return;
+                    if (!confirm(`Delete scan run ${runId}?`)) return;
+                    try {
+                        const res = await fetch(`/api/scan/${runId}`, { method: 'DELETE' });
+                        if (res.ok) {
+                            this.runs = this.runs.filter(r => r.run_id !== runId);
+                            if (this.activeRunId === runId) {
+                                this.activeRunId = this.runs.length > 0 ? this.runs[this.runs.length - 1].run_id : null;
+                                if (this.activeRunId) {
+                                    localStorage.setItem('lastActiveRunId', this.activeRunId);
+                                } else {
+                                    localStorage.removeItem('lastActiveRunId');
+                                }
+                            }
+                            this.scanNotification = `Run ${runId} deleted.`;
+                        } else {
+                            const data = await res.json();
+                            alert(data.detail || 'Failed to delete run');
+                        }
+                    } catch (e) {
+                        console.error('Failed to delete run:', e);
+                    }
+                },
+
+                async clearFinishedRuns() {
+                    if (!confirm('Clear all finished, completed, stopped, and failed runs?')) return;
+                    this.isClearingRuns = true;
+                    try {
+                        const res = await fetch('/api/scan/clear', { method: 'POST' });
+                        if (res.ok) {
+                            const data = await res.json();
+                            this.scanNotification = `Cleared ${data.deleted_count || 0} finished run(s).`;
+                            await this.fetchRuns();
+                        }
+                    } catch (e) {
+                        console.error('Failed to clear runs:', e);
+                    } finally {
+                        this.isClearingRuns = false;
+                    }
                 }
             };
         }

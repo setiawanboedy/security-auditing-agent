@@ -105,4 +105,39 @@ def test_has_valid_gemini_token_persistence(tmp_path, monkeypatch):
     assert _has_valid_gemini_token(force_probe=True)
 
 
+def test_dashboard_delete_and_clear_scans():
+    RUNS_STORE["test-scan-finish"] = {
+        "run_id": "test-scan-finish",
+        "repo_name": "sample-repo",
+        "status": "COMPLETED"
+    }
+    RUNS_STORE["test-scan-running"] = {
+        "run_id": "test-scan-running",
+        "repo_name": "sample-repo",
+        "status": "RUNNING"
+    }
+
+    # Delete single completed scan
+    res_del = client.delete("/api/scan/test-scan-finish")
+    assert res_del.status_code == 200
+    assert res_del.json()["status"] == "deleted"
+    assert "test-scan-finish" not in RUNS_STORE
+
+    # Cannot delete running scan
+    res_err = client.delete("/api/scan/test-scan-running")
+    assert res_err.status_code == 400
+
+    # Clear finished scans
+    RUNS_STORE["test-scan-stopped"] = {
+        "run_id": "test-scan-stopped",
+        "repo_name": "sample-repo",
+        "status": "STOPPED"
+    }
+    res_clear = client.post("/api/scan/clear")
+    assert res_clear.status_code == 200
+    assert "test-scan-stopped" not in RUNS_STORE
+    assert "test-scan-running" in RUNS_STORE
+
+
+
 

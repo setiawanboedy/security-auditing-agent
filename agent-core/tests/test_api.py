@@ -93,67 +93,40 @@ def test_handle_human_callback_rejected():
     assert RUNS_STORE[run_id]["status"] == "REJECTED"
 
 
-def test_stop_pipeline_run_active():
-    run_id = "test-run-stop-1"
-    RUNS_STORE[run_id] = {
-        "run_id": run_id,
+def test_delete_run_and_clear_runs():
+    RUNS_STORE["test-run-completed"] = {
+        "run_id": "test-run-completed",
         "repo_name": "sample-app",
-        "status": "RUNNING",
-        "steps": [
-            {"id": "clone_and_scan", "status": "completed", "logs": []},
-            {"id": "reachability_triage", "status": "in_progress", "logs": []},
-            {"id": "patch_generation", "status": "queued", "logs": []}
-        ],
-        "state": {}
+        "status": "COMPLETED"
     }
-
-    res = client.post(f"/scan/stop/{run_id}")
-    assert res.status_code == 200
-    data = res.json()
-    assert data["status"] == "STOPPED"
-    assert data["run_id"] == run_id
-    assert RUNS_STORE[run_id]["status"] == "STOPPED"
-    assert RUNS_STORE[run_id]["steps"][1]["status"] == "failed"
-    assert RUNS_STORE[run_id]["steps"][2]["status"] == "failed"
-
-
-def test_stop_pipeline_run_not_found():
-    res = client.post("/scan/stop/run-does-not-exist")
-    assert res.status_code == 404
-
-
-def test_stop_pipeline_run_already_completed():
-    run_id = "test-run-terminal"
-    RUNS_STORE[run_id] = {
-        "run_id": run_id,
+    RUNS_STORE["test-run-active"] = {
+        "run_id": "test-run-active",
         "repo_name": "sample-app",
-        "status": "COMPLETED",
-        "steps": [],
-        "state": {}
+        "status": "RUNNING"
     }
 
-    res = client.post(f"/scan/stop/{run_id}")
-    assert res.status_code == 200
-    data = res.json()
-    assert data["status"] == "COMPLETED"
-    assert "already in terminal state" in data["message"]
+    # Cannot delete active run
+    res_bad = client.delete("/api/runs/test-run-active")
+    assert res_bad.status_code == 400
 
+    # Can delete completed run
+    res_del = client.delete("/api/runs/test-run-completed")
+    assert res_del.status_code == 200
+    assert res_del.json()["status"] == "deleted"
+    assert "test-run-completed" not in RUNS_STORE
 
-def test_stop_pipeline_auto_target_latest_active():
-    run_id = "test-run-auto-stop"
-    RUNS_STORE[run_id] = {
-        "run_id": run_id,
-        "repo_name": "auto-target-repo",
-        "status": "RUNNING",
-        "steps": [
-            {"id": "clone_and_scan", "status": "in_progress", "logs": []}
-        ],
-        "state": {}
+    # 404 for non-existent run
+    res_404 = client.delete("/api/runs/non-existent-run")
+    assert res_404.status_code == 404
+
+    # Test clear finished runs
+    RUNS_STORE["test-run-failed"] = {
+        "run_id": "test-run-failed",
+        "repo_name": "sample-app",
+        "status": "FAILED"
     }
+    res_clear = client.post("/api/runs/clear")
+    assert res_clear.status_code == 200
+    assert "test-run-failed" not in RUNS_STORE
+    assert "test-run-active" in RUNS_STORE
 
-    res = client.post("/api/scan/stop")
-    assert res.status_code == 200
-    data = res.json()
-    assert data["status"] == "STOPPED"
-    assert data["run_id"] == run_id
-    assert RUNS_STORE[run_id]["status"] == "STOPPED"

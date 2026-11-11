@@ -614,3 +614,32 @@ async def stop_scan_run(run_id: Optional[str] = None) -> Dict[str, Any]:
         "status": "STOPPED",
         "message": f"Pipeline run {target_run_id} successfully stopped."
     }
+
+
+@dashboard_router.delete("/api/scan/{run_id}")
+async def delete_scan_run(run_id: str) -> Dict[str, Any]:
+    """Delete a single pipeline run."""
+    if run_id not in RUNS_STORE:
+        raise HTTPException(status_code=404, detail=f"Pipeline run {run_id} not found.")
+    run_data = RUNS_STORE[run_id]
+    if run_data.get("status") in ("RUNNING", "QUEUED"):
+        raise HTTPException(status_code=400, detail="Cannot delete an active or queued run. Stop it first.")
+    RUNS_STORE.pop(run_id, None)
+    from ..db.pipeline_db import delete_pipeline_run
+    await delete_pipeline_run(run_id)
+    return {"status": "deleted", "run_id": run_id}
+
+
+@dashboard_router.post("/api/scan/clear")
+async def clear_finished_scans() -> Dict[str, Any]:
+    """Clear all finished/stopped/completed runs."""
+    to_delete = [
+        r_id for r_id, r in list(RUNS_STORE.items())
+        if r.get("status") not in ("RUNNING", "QUEUED")
+    ]
+    for r_id in to_delete:
+        RUNS_STORE.pop(r_id, None)
+    from ..db.pipeline_db import clear_finished_pipeline_runs
+    db_count = await clear_finished_pipeline_runs()
+    return {"status": "cleared", "deleted_count": max(len(to_delete), db_count)}
+

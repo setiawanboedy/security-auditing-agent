@@ -403,6 +403,49 @@ async def list_runs() -> List[Dict[str, Any]]:
     return list(RUNS_STORE.values())
 
 
+@app.delete("/api/runs/{run_id}")
+async def delete_run_endpoint(run_id: str) -> Dict[str, Any]:
+    """Delete a single pipeline run from store and PostgreSQL database."""
+    if run_id not in RUNS_STORE:
+        raise HTTPException(status_code=404, detail="Scan run not found.")
+
+    run_data = RUNS_STORE[run_id]
+    if run_data.get("status") in ("RUNNING", "QUEUED"):
+        raise HTTPException(status_code=400, detail="Cannot delete an active or queued run. Stop it first.")
+
+    RUNS_STORE.pop(run_id, None)
+    from ..db.pipeline_db import delete_pipeline_run
+    await delete_pipeline_run(run_id)
+
+    return {
+        "status": "deleted",
+        "run_id": run_id,
+        "message": f"Run {run_id} successfully deleted."
+    }
+
+
+@app.post("/api/runs/clear")
+@app.delete("/api/runs/clear")
+async def clear_finished_runs_endpoint() -> Dict[str, Any]:
+    """Prune all completed, stopped, failed, or merged runs from store and PostgreSQL."""
+    to_delete = [
+        r_id for r_id, r in list(RUNS_STORE.items())
+        if r.get("status") not in ("RUNNING", "QUEUED")
+    ]
+    for r_id in to_delete:
+        RUNS_STORE.pop(r_id, None)
+
+    from ..db.pipeline_db import clear_finished_pipeline_runs
+    db_count = await clear_finished_pipeline_runs()
+
+    return {
+        "status": "cleared",
+        "deleted_count": max(len(to_delete), db_count),
+        "message": f"Successfully cleared {max(len(to_delete), db_count)} finished runs."
+    }
+
+
+
 @app.post("/remediate/callback")
 async def handle_human_callback(request: ApprovalCallbackRequest) -> Dict[str, Any]:
     """Callback endpoint for n8n when a human clicks Approve or Reject on Telegram/Slack."""

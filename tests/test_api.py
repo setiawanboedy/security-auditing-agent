@@ -91,3 +91,42 @@ def test_handle_human_callback_rejected():
     data = response.json()
     assert data["status"] == "rejected"
     assert RUNS_STORE[run_id]["status"] == "REJECTED"
+
+
+def test_delete_run_and_clear_runs():
+    RUNS_STORE["test-run-completed"] = {
+        "run_id": "test-run-completed",
+        "repo_name": "sample-app",
+        "status": "COMPLETED"
+    }
+    RUNS_STORE["test-run-active"] = {
+        "run_id": "test-run-active",
+        "repo_name": "sample-app",
+        "status": "RUNNING"
+    }
+
+    # Cannot delete active run
+    res_bad = client.delete("/api/runs/test-run-active")
+    assert res_bad.status_code == 400
+
+    # Can delete completed run
+    res_del = client.delete("/api/runs/test-run-completed")
+    assert res_del.status_code == 200
+    assert res_del.json()["status"] == "deleted"
+    assert "test-run-completed" not in RUNS_STORE
+
+    # 404 for non-existent run
+    res_404 = client.delete("/api/runs/non-existent-run")
+    assert res_404.status_code == 404
+
+    # Test clear finished runs
+    RUNS_STORE["test-run-failed"] = {
+        "run_id": "test-run-failed",
+        "repo_name": "sample-app",
+        "status": "FAILED"
+    }
+    res_clear = client.post("/api/runs/clear")
+    assert res_clear.status_code == 200
+    assert "test-run-failed" not in RUNS_STORE
+    assert "test-run-active" in RUNS_STORE
+
