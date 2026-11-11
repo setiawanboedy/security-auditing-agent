@@ -435,6 +435,7 @@ class SecurityAgentNodes:
 
             telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID")
             payload = {
+                "run_id": state.get("run_id"),
                 "repo_name": state.get("repo_name"),
                 "vuln_id": active_vuln.vuln_id,
                 "severity": active_vuln.severity,

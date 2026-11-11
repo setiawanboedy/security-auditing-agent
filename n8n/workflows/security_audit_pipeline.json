@@ -34,7 +34,7 @@
       "parameters": {
         "httpMethod": "POST",
         "path": "security-bot-approval",
-        "responseMode": "responseNode",
+        "responseMode": "onReceived",
         "options": {}
       },
       "name": "Agent Core Webhook Receiver",
@@ -46,37 +46,42 @@
     {
       "parameters": {
         "chatId": "={{ $json.body.telegram_chat_id }}",
-        "text": "=🚨 *Security Finding Remediated & Verified*\n\n*Repo:* `{{ $json.body.repo_name }}`\n*Vulnerability:* `{{ $json.body.vuln_id }}` ({{ $json.body.severity }})\n*File:* `{{ $json.body.target_file }}`\n*Sandbox Test:* ✅ PASSED\n\nApprove opening Pull Request?",
-        "additionalFields": {
-          "replyMarkup": "inlineKeyboard",
-          "inlineKeyboard": {
-            "rows": [
-              {
-                "row": {
-                  "buttons": [
-                    {
-                      "text": "✅ Approve & Open PR",
-                      "additionalFields": {
-                        "callback_data": "=APPROVE_{{ $json.body.vuln_id }}"
-                      }
-                    },
-                    {
-                      "text": "❌ Reject",
-                      "additionalFields": {
-                        "callback_data": "=REJECT_{{ $json.body.vuln_id }}"
-                      }
+        "text": "=[SECURITY ALERT] Security Finding Remediated & Verified\n\n*Repo:* `{{ $json.body.repo_name }}`\n*Vulnerability:* `{{ $json.body.vuln_id }}` ({{ $json.body.severity }})\n*File:* `{{ $json.body.target_file }}`\n*Sandbox Test:* [PASSED]\n\nApprove opening Pull Request?",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "[APPROVE] Open PR",
+                    "additionalFields": {
+                      "callback_data": "=APPROVE_{{ $json.body.vuln_id }}"
                     }
-                  ]
-                }
+                  },
+                  {
+                    "text": "[REJECT]",
+                    "additionalFields": {
+                      "callback_data": "=REJECT_{{ $json.body.vuln_id }}"
+                    }
+                  }
+                ]
               }
-            ]
-          }
-        }
+            }
+          ]
+        },
+        "additionalFields": {}
       },
       "name": "Send Telegram Approval Prompt",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
-      "position": [920, 300]
+      "position": [920, 300],
+      "credentials": {
+        "telegramApi": {
+          "id": "I1RQOu0cHbBKSxaG",
+          "name": "Telegram account"
+        }
+      }
     }
   ],
   "connections": {
