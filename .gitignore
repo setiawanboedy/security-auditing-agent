@@ -46,6 +46,7 @@ redisdata/
 n8n_data/
 workspace/
 letsencrypt/
+.gemini-session/
 
 # IDE / Editor
 .vscode/

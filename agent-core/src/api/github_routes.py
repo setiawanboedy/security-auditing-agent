@@ -1,9 +1,11 @@
 import os
 import re
+import secrets
 import httpx
 import logging
 from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from pathlib import Path
 
@@ -13,23 +15,63 @@ logger = logging.getLogger(__name__)
 
 github_router = APIRouter(prefix="/api/github", tags=["github"])
 
+# Tracks whether connection was established via OAuth or environment variable
+ACTIVE_AUTH_METHOD: Optional[str] = None
+
 
 class ConnectTokenRequest(BaseModel):
     token: str
 
 
+def _scan_env_file_for_token() -> Optional[str]:
+    """Scan candidate .env paths for GITHUB_TOKEN."""
+    candidates = [
+        Path("/app/workspace/.env"),
+        Path("/app/.env"),
+        Path(".env"),
+        Path("/opt/agent-core/.env"),
+        Path("../.env")
+    ]
+    for env_path in candidates:
+        if env_path.exists():
+            try:
+                for line in env_path.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if line.startswith("GITHUB_TOKEN=") and not line.startswith("#"):
+                        val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                        if val and val != "ghp_your_github_token_here":
+                            return val
+            except Exception as e:
+                logger.warning(f"Failed to read {env_path}: {e}")
+    return None
+
+
 def _get_active_token() -> Optional[str]:
-    return getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
+    """Retrieve active GitHub token from settings, environ, or .env file."""
+    token = getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
+    if not token or token == "ghp_your_github_token_here":
+        file_token = _scan_env_file_for_token()
+        if file_token:
+            settings.github_token = file_token
+            os.environ["GITHUB_TOKEN"] = file_token
+            return file_token
+    return token
 
 
 @github_router.get("/status")
 async def get_github_status() -> Dict[str, Any]:
     """Check if GitHub integration is connected and return authenticated user profile."""
+    global ACTIVE_AUTH_METHOD
     token = _get_active_token()
+    oauth_configured = bool(settings.github_client_id and settings.github_client_secret)
+
     if not token or token == "ghp_your_github_token_here":
+        ACTIVE_AUTH_METHOD = None
         return {
             "connected": False,
-            "message": "No GitHub Personal Access Token configured."
+            "oauth_configured": oauth_configured,
+            "auth_method": None,
+            "message": "GitHub not connected. Sign in with GitHub or set GITHUB_TOKEN in your .env file."
         }
 
     headers = {
@@ -43,8 +85,11 @@ async def get_github_status() -> Dict[str, Any]:
             res = await client.get("https://api.github.com/user", headers=headers)
             if res.status_code == 200:
                 data = res.json()
+                auth_method = ACTIVE_AUTH_METHOD or "env"
                 return {
                     "connected": True,
+                    "oauth_configured": oauth_configured,
+                    "auth_method": auth_method,
                     "username": data.get("login"),
                     "name": data.get("name"),
                     "avatar_url": data.get("avatar_url"),
@@ -55,24 +100,122 @@ async def get_github_status() -> Dict[str, Any]:
             elif res.status_code == 401:
                 return {
                     "connected": False,
+                    "oauth_configured": oauth_configured,
+                    "auth_method": None,
                     "error": "GitHub Token is invalid or expired (401 Unauthorized)."
                 }
             else:
                 return {
                     "connected": False,
+                    "oauth_configured": oauth_configured,
+                    "auth_method": None,
                     "error": f"GitHub API returned error: HTTP {res.status_code}"
                 }
     except Exception as e:
         logger.warning(f"Failed to verify GitHub token: {e}")
         return {
             "connected": False,
+            "oauth_configured": oauth_configured,
+            "auth_method": None,
             "error": f"Connection check failed: {str(e)}"
+        }
+
+
+@github_router.get("/oauth/login")
+async def github_oauth_login():
+    """Redirect to official GitHub OAuth authorization page."""
+    if not settings.github_client_id:
+        return RedirectResponse(
+            url="/?github_error=GITHUB_CLIENT_ID+dan+GITHUB_CLIENT_SECRET+belum+dikonfigurasi+di+.env",
+            status_code=302
+        )
+
+    state = secrets.token_urlsafe(16)
+    redirect_uri = settings.github_oauth_redirect_uri or "http://localhost:8000/api/github/oauth/callback"
+    scope = "repo,read:user"
+
+    auth_url = (
+        f"https://github.com/login/oauth/authorize"
+        f"?client_id={settings.github_client_id}"
+        f"&redirect_uri={redirect_uri}"
+        f"&scope={scope}"
+        f"&state={state}"
+    )
+    return RedirectResponse(url=auth_url, status_code=307)
+
+
+@github_router.get("/oauth/callback")
+async def github_oauth_callback(
+    code: Optional[str] = Query(None),
+    state: Optional[str] = Query(None),
+    error: Optional[str] = Query(None),
+    error_description: Optional[str] = Query(None)
+):
+    """Handle OAuth callback from GitHub and exchange authorization code for access token."""
+    global ACTIVE_AUTH_METHOD
+
+    if error:
+        err_msg = error_description or error
+        logger.error(f"GitHub OAuth error: {err_msg}")
+        return RedirectResponse(url=f"/?github_error={err_msg}", status_code=302)
+
+    if not code:
+        return RedirectResponse(url="/?github_error=Missing+authorization+code", status_code=302)
+
+    if not settings.github_client_id or not settings.github_client_secret:
+        return RedirectResponse(url="/?github_error=OAuth+credentials+missing", status_code=302)
+
+    token_url = "https://github.com/login/oauth/access_token"
+    payload = {
+        "client_id": settings.github_client_id,
+        "client_secret": settings.github_client_secret,
+        "code": code,
+        "redirect_uri": settings.github_oauth_redirect_uri
+    }
+    headers = {"Accept": "application/json"}
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            res = await client.post(token_url, json=payload, headers=headers)
+            data = res.json()
+
+        if "access_token" in data:
+            access_token = data["access_token"]
+            settings.github_token = access_token
+            os.environ["GITHUB_TOKEN"] = access_token
+            ACTIVE_AUTH_METHOD = "oauth"
+            logger.info("Successfully authenticated via official GitHub OAuth.")
+            return RedirectResponse(url="/?github=connected", status_code=302)
+        else:
+            err = data.get("error_description") or data.get("error") or "Token exchange failed"
+            logger.error(f"GitHub OAuth token exchange failed: {err}")
+            return RedirectResponse(url=f"/?github_error={err}", status_code=302)
+    except Exception as e:
+        logger.error(f"Exception during GitHub OAuth exchange: {e}")
+        return RedirectResponse(url=f"/?github_error={str(e)}", status_code=302)
+
+
+@github_router.post("/reload-env")
+async def reload_github_env() -> Dict[str, Any]:
+    """Force re-read GITHUB_TOKEN from .env file without container restart."""
+    global ACTIVE_AUTH_METHOD
+    token = _scan_env_file_for_token()
+    if token:
+        settings.github_token = token
+        os.environ["GITHUB_TOKEN"] = token
+        ACTIVE_AUTH_METHOD = "env"
+        return await get_github_status()
+    else:
+        return {
+            "status": "not_found",
+            "message": "No GITHUB_TOKEN found in .env file."
         }
 
 
 @github_router.post("/connect")
 async def connect_github_token(req: ConnectTokenRequest) -> Dict[str, Any]:
-    """Validate and connect GitHub Personal Access Token."""
+    """Programmatic token connect fallback (for tests or automated scripts)."""
+    global ACTIVE_AUTH_METHOD
     token = req.token.strip()
     if not token:
         raise HTTPException(status_code=400, detail="Token cannot be empty.")
@@ -97,24 +240,9 @@ async def connect_github_token(req: ConnectTokenRequest) -> Dict[str, Any]:
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to communicate with GitHub API: {e}")
 
-    # Save to runtime settings
     settings.github_token = token
     os.environ["GITHUB_TOKEN"] = token
-
-    # Save to .env if file exists in workspace
-    for env_path in [Path(".env"), Path("/app/.env"), Path("../.env"), Path("/opt/agent-core/.env")]:
-        if env_path.exists():
-            try:
-                content = env_path.read_text(encoding="utf-8")
-                if re.search(r"^GITHUB_TOKEN=.*$", content, flags=re.MULTILINE):
-                    new_content = re.sub(r"^GITHUB_TOKEN=.*$", f"GITHUB_TOKEN={token}", content, flags=re.MULTILINE)
-                else:
-                    new_content = content + f"\nGITHUB_TOKEN={token}\n"
-                env_path.write_text(new_content, encoding="utf-8")
-                logger.info(f"Updated GITHUB_TOKEN in {env_path}")
-                break
-            except Exception as e:
-                logger.warning(f"Could not persist token to {env_path}: {e}")
+    ACTIVE_AUTH_METHOD = "env"
 
     return {
         "status": "connected",
@@ -131,9 +259,11 @@ async def connect_github_token(req: ConnectTokenRequest) -> Dict[str, Any]:
 @github_router.post("/disconnect")
 async def disconnect_github() -> Dict[str, Any]:
     """Disconnect active GitHub session."""
+    global ACTIVE_AUTH_METHOD
     settings.github_token = None
     if "GITHUB_TOKEN" in os.environ:
         del os.environ["GITHUB_TOKEN"]
+    ACTIVE_AUTH_METHOD = None
     return {
         "status": "disconnected",
         "message": "GitHub connection removed."
@@ -180,4 +310,3 @@ async def list_github_repositories() -> List[Dict[str, Any]]:
     except Exception as e:
         logger.warning(f"Error listing GitHub repositories: {e}")
         return []
-

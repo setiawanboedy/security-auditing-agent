@@ -95,8 +95,13 @@
                             <div class="flex items-center gap-3 p-3 bg-slate-950/60 rounded-xl border border-slate-800">
                                 <img :src="githubStatus.avatar_url || 'https://github.githubassets.com/images/modules/logos_page/GitHub-Mark.png'"
                                      class="w-11 h-11 rounded-full ring-2 ring-emerald-500/40" alt="GitHub Avatar">
-                                <div class="overflow-hidden">
-                                    <div class="font-bold text-sm text-white truncate" x-text="githubStatus.name || githubStatus.username"></div>
+                                <div class="overflow-hidden flex-1">
+                                    <div class="flex items-center gap-2">
+                                        <div class="font-bold text-sm text-white truncate" x-text="githubStatus.name || githubStatus.username"></div>
+                                        <span class="text-[10px] px-2 py-0.5 rounded-full font-medium"
+                                              :class="githubStatus.auth_method === 'oauth' ? 'bg-purple-950/70 text-purple-300 border border-purple-800/60' : 'bg-slate-800 text-slate-300 border border-slate-700'"
+                                              x-text="githubStatus.auth_method === 'oauth' ? 'OAuth' : '.env'"></span>
+                                    </div>
                                     <a :href="githubStatus.html_url" target="_blank" class="text-xs text-blue-400 hover:underline font-mono truncate block" x-text="'@' + githubStatus.username"></a>
                                 </div>
                             </div>
@@ -121,24 +126,25 @@
                                     <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
                                 </svg>
                             </div>
-                            <p class="text-xs text-slate-400">Connect your GitHub Personal Access Token (PAT) to pick repositories and deliver automated fix Pull Requests.</p>
+                            <p class="text-xs text-slate-400">Sign in with your GitHub account to load repositories and submit automated fix Pull Requests.</p>
                         </div>
                     </template>
                 </div>
 
                 <div class="mt-4 pt-3 border-t border-slate-800 flex items-center gap-2">
-                    <button @click="showTokenModal = true"
-                            class="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium py-2 px-3 rounded-xl border border-slate-700 transition flex items-center justify-center gap-1.5">
-                        <svg class="w-3.5 h-3.5 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M21 2l-2 2m-1.5 1.5L14 9l-1.5-1.5-2 2L12 11l-3 3-2-2-4 4a3 3 0 1 0 4.24 4.24l4-4-2-2 3-3 1.5 1.5 2-2L16 6.5 17.5 5 21 2z"/>
+                    <a x-show="!githubStatus.connected" href="/api/github/oauth/login"
+                       class="flex-1 bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium py-2 px-3 rounded-xl shadow transition flex items-center justify-center gap-1.5">
+                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
+                            <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
                         </svg>
-                        <span x-text="githubStatus.connected ? 'Manage Token' : 'Connect with GitHub'"></span>
-                    </button>
+                        <span>Sign In with GitHub</span>
+                    </a>
                     <button x-show="githubStatus.connected" @click="disconnectGithub()"
-                            class="bg-red-950/30 hover:bg-red-900/40 text-red-400 text-xs py-2 px-2.5 rounded-xl border border-red-900/40 transition" title="Disconnect GitHub">
-                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                            class="flex-1 bg-red-950/30 hover:bg-red-900/40 text-red-400 text-xs py-2 px-3 rounded-xl border border-red-900/40 transition flex items-center justify-center gap-1.5">
+                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
                         </svg>
+                        <span>Disconnect</span>
                     </button>
                 </div>
             </div>
@@ -323,47 +329,32 @@
                         </svg>
                         <span>Trigger Autonomous Audit & Security Scan</span>
                     </h2>
-                    <p class="text-xs text-slate-400">Select a connected GitHub repository or provide a repository URL for end-to-end vulnerability triage & remediation</p>
+                    <p class="text-xs text-slate-400">Select a connected GitHub repository for end-to-end vulnerability triage & remediation</p>
                 </div>
 
-                <!-- Tabs: GitHub Repos vs Custom URL -->
-                <div class="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
-                    <button type="button"
-                            @click="sourceTab = 'github'"
-                            :class="sourceTab === 'github' ? 'bg-blue-600 text-white font-medium' : 'text-slate-400 hover:text-white'"
-                            class="px-3 py-1.5 rounded-lg transition flex items-center gap-1.5">
-                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
-                            <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
-                        </svg>
-                        <span>GitHub Repos</span>
-                        <span x-show="githubRepos.length > 0" class="text-[10px] bg-blue-800/70 px-1.5 py-0.2 rounded-full" x-text="githubRepos.length"></span>
-                    </button>
-                    <button type="button"
-                            @click="sourceTab = 'custom'"
-                            :class="sourceTab === 'custom' ? 'bg-blue-600 text-white font-medium' : 'text-slate-400 hover:text-white'"
-                            class="px-3 py-1.5 rounded-lg transition flex items-center gap-1.5">
-                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>
-                        </svg>
-                        <span>Custom URL / Local Preset</span>
-                    </button>
+                <div x-show="githubStatus.connected && githubRepos.length > 0" x-cloak class="flex items-center gap-2 text-xs bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800 text-slate-300">
+                    <svg class="w-3.5 h-3.5 text-blue-400" viewBox="0 0 24 24" fill="currentColor">
+                        <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
+                    </svg>
+                    <span>Connected Repositories:</span>
+                    <span class="font-mono font-semibold text-blue-400" x-text="githubRepos.length"></span>
                 </div>
             </div>
 
             <form @submit.prevent="dispatchScan()" class="space-y-4">
 
                 <!-- GitHub Repo Selector View -->
-                <div x-show="sourceTab === 'github'" x-cloak class="space-y-3">
+                <div class="space-y-3">
                     <template x-if="!githubStatus.connected">
                         <div class="p-6 bg-slate-950/70 border border-slate-800 rounded-xl text-center space-y-3">
                             <p class="text-sm text-slate-300 font-medium">Connect your GitHub account to load your repositories.</p>
-                            <button type="button" @click="showTokenModal = true"
-                                    class="bg-blue-600 hover:bg-blue-500 text-white font-medium text-xs py-2 px-4 rounded-xl transition flex items-center gap-1.5 mx-auto">
-                                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                    <path d="M21 2l-2 2m-1.5 1.5L14 9l-1.5-1.5-2 2L12 11l-3 3-2-2-4 4a3 3 0 1 0 4.24 4.24l4-4-2-2 3-3 1.5 1.5 2-2L16 6.5 17.5 5 21 2z"/>
+                            <a href="/api/github/oauth/login"
+                               class="bg-blue-600 hover:bg-blue-500 text-white font-medium text-xs py-2 px-4 rounded-xl transition inline-flex items-center gap-1.5 shadow mx-auto">
+                                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
+                                    <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
                                 </svg>
-                                <span>Enter GitHub Personal Access Token</span>
-                            </button>
+                                <span>Sign In with GitHub</span>
+                            </a>
                         </div>
                     </template>
 
@@ -410,17 +401,7 @@
                     </template>
                 </div>
 
-                <!-- Custom URL / Local Preset View -->
-                <div x-show="sourceTab === 'custom'" class="space-y-3">
-                    <div>
-                        <label class="block text-xs font-medium text-slate-300 mb-1.5">Repository URL or Local Directory</label>
-                        <input type="text" x-model="scanForm.repoUrl" required
-                               placeholder="https://github.com/my-org/core-api.git atau ./sample-vulnerable-nextjs"
-                               class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500 transition font-mono">
-                    </div>
-                </div>
-
-                <!-- Branch & Quick Preset Row -->
+                <!-- Branch & Action Row -->
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
                     <div class="md:col-span-1">
                         <label class="block text-xs font-medium text-slate-300 mb-1.5">Target Branch</label>
@@ -428,17 +409,10 @@
                                placeholder="main"
                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-blue-500 transition">
                     </div>
-                    <div class="md:col-span-2 flex items-end gap-3">
-                        <button type="button" @click="loadPresetNextjs()"
-                                class="h-[40px] px-3.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs rounded-xl font-medium transition flex items-center gap-1.5">
-                            <svg class="w-3.5 h-3.5 text-blue-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>
-                            </svg>
-                            <span>Quick Preset: Next.js 14 Dummy</span>
-                        </button>
+                    <div class="md:col-span-2 flex items-end">
                         <button type="submit"
                                 :disabled="isDispatching || !scanForm.repoUrl"
-                                class="flex-1 h-[40px] bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium text-sm px-4 rounded-xl shadow transition flex items-center justify-center gap-2">
+                                class="w-full h-[40px] bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium text-sm px-4 rounded-xl shadow transition flex items-center justify-center gap-2">
                             <svg x-show="!isDispatching" class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="currentColor">
                                 <polygon points="5 3 19 12 5 21 5 3"/>
                             </svg>
@@ -666,72 +640,14 @@
 
     </main>
 
-    <!-- GitHub Token Modal -->
-    <div x-show="showTokenModal" x-cloak
-         class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-        <div @click.away="showTokenModal = false"
-             class="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
-            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-                <div class="flex items-center gap-2">
-                    <svg class="w-5 h-5 text-slate-300" viewBox="0 0 24 24" fill="currentColor">
-                        <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
-                    </svg>
-                    <h3 class="font-bold text-white text-base">Connect GitHub Account</h3>
-                </div>
-                <button @click="showTokenModal = false" class="text-slate-400 hover:text-white">
-                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                </button>
-            </div>
-
-            <div class="space-y-3 text-xs text-slate-300">
-                <p>Provide a GitHub Personal Access Token (PAT) with <code class="text-emerald-400 bg-slate-950 px-1 py-0.5 rounded font-mono">repo</code> scope to allow:</p>
-                <ul class="list-disc list-inside space-y-1 text-slate-400 text-[11px]">
-                    <li>Listing your public & private repositories in the selector</li>
-                    <li>Fetching branches and triggering automated security scans</li>
-                    <li>Submitting Pull Requests with verified AST patches</li>
-                </ul>
-
-                <div>
-                    <label class="block font-medium text-slate-200 mb-1">Personal Access Token (classic or fine-grained)</label>
-                    <input type="password" x-model="tokenInput"
-                           placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
-                           class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-blue-500 transition font-mono">
-                </div>
-
-                <div x-show="tokenError" class="p-2 bg-red-950/40 border border-red-500/30 rounded-lg text-red-300 text-[11px]" x-text="tokenError"></div>
-            </div>
-
-            <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
-                <button type="button" @click="showTokenModal = false"
-                        class="px-3.5 py-2 text-xs font-medium text-slate-400 hover:text-white transition">
-                    Cancel
-                </button>
-                <button type="button" @click="saveGithubToken()"
-                        :disabled="isSavingToken || !tokenInput"
-                        class="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-medium text-xs px-4 py-2 rounded-xl transition flex items-center gap-1.5">
-                    <span x-show="!isSavingToken">Save & Connect</span>
-                    <span x-show="isSavingToken" class="flex items-center gap-1.5">
-                        <svg class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
-                        <span>Validating...</span>
-                    </span>
-                </button>
-            </div>
-        </div>
-    </div>
-
     <!-- Alpine.js Application Logic -->
     <script>
         function dashboardApp() {
             return {
-                sourceTab: 'github',
-                githubStatus: { connected: false },
+                githubStatus: { connected: false, oauth_configured: false, auth_method: null },
                 githubRepos: [],
                 repoFilter: '',
                 selectedRepoUrl: '',
-                showTokenModal: false,
-                tokenInput: '',
-                tokenError: '',
-                isSavingToken: false,
 
                 agyStatus: { connected: false, provider: 'agy', model: 'gemini-3.8-flash', account: null },
                 isConnectingAgy: false,
@@ -742,7 +658,7 @@
                 agySuccessMsg: '',
 
                 scanForm: {
-                    repoUrl: './sample-vulnerable-nextjs',
+                    repoUrl: '',
                     targetBranch: 'main'
                 },
                 isDispatching: false,
@@ -775,6 +691,17 @@
                     if (savedRunId) {
                         this.activeRunId = savedRunId;
                     }
+
+                    // Check for GitHub OAuth callback query parameters
+                    const urlParams = new URLSearchParams(window.location.search);
+                    if (urlParams.get('github') === 'connected') {
+                        this.scanNotification = 'GitHub connected successfully via OAuth!';
+                        window.history.replaceState({}, document.title, window.location.pathname);
+                    } else if (urlParams.get('github_error')) {
+                        this.scanNotification = 'GitHub connection error: ' + urlParams.get('github_error');
+                        window.history.replaceState({}, document.title, window.location.pathname);
+                    }
+
                     this.fetchGithubStatus();
                     this.fetchAgyStatus();
                     this.fetchRuns();
@@ -783,6 +710,7 @@
                     setInterval(() => {
                         this.fetchRuns();
                         this.fetchAgyStatus();
+                        this.fetchGithubStatus();
                         if (this.githubStatus.connected && this.githubRepos.length === 0) {
                             this.fetchGithubRepos();
                         }
@@ -796,8 +724,6 @@
                             this.githubStatus = await res.json();
                             if (this.githubStatus.connected) {
                                 this.fetchGithubRepos();
-                            } else {
-                                this.sourceTab = 'custom';
                             }
                         }
                     } catch (e) {
@@ -816,38 +742,14 @@
                     }
                 },
 
-                async saveGithubToken() {
-                    this.isSavingToken = true;
-                    this.tokenError = '';
-                    try {
-                        const res = await fetch('/api/github/connect', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ token: this.tokenInput })
-                        });
-                        const data = await res.json();
-                        if (res.ok) {
-                            this.showTokenModal = false;
-                            this.tokenInput = '';
-                            await this.fetchGithubStatus();
-                            this.sourceTab = 'github';
-                        } else {
-                            this.tokenError = data.detail || 'Failed to authenticate token with GitHub.';
-                        }
-                    } catch (e) {
-                        this.tokenError = 'Connection error communicating with agent.';
-                    } finally {
-                        this.isSavingToken = false;
-                    }
-                },
-
                 async disconnectGithub() {
                     if (!confirm('Disconnect GitHub account?')) return;
                     try {
                         await fetch('/api/github/disconnect', { method: 'POST' });
                         this.githubStatus = { connected: false };
                         this.githubRepos = [];
-                        this.sourceTab = 'custom';
+                        this.selectedRepoUrl = '';
+                        this.scanForm.repoUrl = '';
                     } catch (e) {
                         console.error('Failed to disconnect GitHub:', e);
                     }
@@ -945,12 +847,6 @@
                     } catch (e) {
                         console.error('Failed to log out AGY:', e);
                     }
-                },
-
-                loadPresetNextjs() {
-                    this.sourceTab = 'custom';
-                    this.scanForm.repoUrl = './sample-vulnerable-nextjs';
-                    this.scanForm.targetBranch = 'main';
                 },
 
                 async dispatchScan() {

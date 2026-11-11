@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     litellm_master_key: Optional[str] = None
     docker_host: str = Field(default="unix:///var/run/docker.sock")
     github_token: Optional[str] = None
+    github_client_id: Optional[str] = None
+    github_client_secret: Optional[str] = None
+    github_oauth_redirect_uri: str = Field(default="http://localhost:8000/api/github/oauth/callback")
     workspace_path: str = Field(default="/app/workspace")
     sandbox_memory_limit: str = Field(default="1024m")
     sandbox_cpu_limit: float = Field(default=1.5)

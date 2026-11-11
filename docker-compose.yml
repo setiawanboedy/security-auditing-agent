@@ -77,13 +77,17 @@ services:
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
       - DOCKER_HOST=unix:///var/run/docker.sock
       - GITHUB_TOKEN=${GITHUB_TOKEN}
+      - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID}
+      - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET}
+      - GITHUB_OAUTH_REDIRECT_URI=${GITHUB_OAUTH_REDIRECT_URI:-http://localhost:8000/api/github/oauth/callback}
       - WORKSPACE_PATH=/app/workspace
       - RUNNING_IN_DOCKER=true
       - CONTAINER_NAME=security-agent-core
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./workspace:/app/workspace
-      - ${HOME:-~}/.gemini:/root/.gemini
+      - ./.gemini-session:/root/.gemini
+      - ./.gemini-session:/app/workspace/.gemini
     ports:
       - "8000:8000"
     depends_on:
