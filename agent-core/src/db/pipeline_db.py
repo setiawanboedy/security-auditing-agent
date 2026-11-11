@@ -78,15 +78,28 @@ async def init_pipeline_db():
         logger.warning(f"Failed to initialize pipeline_runs database schema: {e}")
 
 
+def _default_serializer(obj: Any) -> Any:
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump()
+    if hasattr(obj, "dict"):
+        return obj.dict()
+    if isinstance(obj, (set, frozenset)):
+        return list(obj)
+    if hasattr(obj, "isoformat"):
+        return obj.isoformat()
+    return str(obj)
+
+
 def _serialize_json(val: Any) -> str:
     """Helper to convert dict/list/models to json string for asyncpg JSONB."""
-    if isinstance(val, (dict, list)):
-        return json.dumps(val)
-    elif hasattr(val, "model_dump"):
-        return json.dumps(val.model_dump())
-    elif isinstance(val, str):
+    if val is None:
+        return "{}"
+    if isinstance(val, str):
         return val
-    return json.dumps(val or {})
+    try:
+        return json.dumps(val, default=_default_serializer)
+    except Exception:
+        return json.dumps(val or {}, default=str)
 
 
 async def save_pipeline_run(run_data: Dict[str, Any]):
