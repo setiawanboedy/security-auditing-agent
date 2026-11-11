@@ -62,6 +62,12 @@ class AgyClient:
         if system_instructions:
             full_prompt = f"System Instructions: {system_instructions}\n\nTask:\n{prompt}"
 
+        # Prevent Linux execve [Errno 7] Argument list too long (MAX_ARG_STRLEN = 128KB)
+        MAX_SAFE_ARG_CHARS = 95_000
+        if len(full_prompt) > MAX_SAFE_ARG_CHARS:
+            logger.warning(f"Full prompt length ({len(full_prompt)}) exceeds safe CLI argument limit. Truncating to {MAX_SAFE_ARG_CHARS} chars.")
+            full_prompt = full_prompt[:MAX_SAFE_ARG_CHARS] + "\n\n/* [NOTE: Prompt truncated to fit system argument limits] */"
+
         cmd = [self.cli_path, "--print", full_prompt]
         if self.model:
             cmd.extend(["--model", self.model])
@@ -173,6 +179,12 @@ class AgyClient:
                 f"Test Error Output:\n{test_failure_stderr}\n"
                 "Please analyze this test error and revise your fix so all tests pass.\n"
             )
+
+        # Cap file content to avoid passing oversized files in CLI prompts
+        MAX_SAFE_FILE_CHARS = 75_000
+        if len(file_content) > MAX_SAFE_FILE_CHARS:
+            logger.warning(f"File {file_path} length ({len(file_content)}) exceeds safe CLI limits. Truncating context.")
+            file_content = file_content[:MAX_SAFE_FILE_CHARS] + "\n\n/* ... [FILE CONTENT TRUNCATED DUE TO SIZE LIMIT] ... */"
 
         user_prompt += f"\nCurrent File Content:\n```\n{file_content}\n```\n"
 

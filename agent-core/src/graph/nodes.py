@@ -285,6 +285,28 @@ class SecurityAgentNodes:
             return {"error_message": "No active vulnerability to remediate."}
 
         work_dir = state["work_dir"]
+
+        # Remap machine-generated lockfiles to editable project manifests (e.g. yarn.lock -> package.json)
+        target_file_name = Path(active_vuln.target_file).name
+        target_rel_dir = Path(active_vuln.target_file).parent
+        lockfile_map = {
+            "yarn.lock": "package.json",
+            "package-lock.json": "package.json",
+            "pnpm-lock.yaml": "package.json",
+            "composer.lock": "composer.json",
+            "Pipfile.lock": "Pipfile",
+            "poetry.lock": "pyproject.toml"
+        }
+        if target_file_name in lockfile_map:
+            manifest_name = lockfile_map[target_file_name]
+            manifest_candidate = target_rel_dir / manifest_name
+            if (Path(work_dir) / manifest_candidate).exists():
+                logger.info(f"Remapping lockfile target {active_vuln.target_file} to manifest {manifest_candidate}")
+                active_vuln.target_file = str(manifest_candidate).replace("\\", "/")
+            elif (Path(work_dir) / manifest_name).exists():
+                logger.info(f"Remapping lockfile target {active_vuln.target_file} to root manifest {manifest_name}")
+                active_vuln.target_file = manifest_name
+
         target_path = Path(work_dir) / active_vuln.target_file
 
         if not target_path.exists():

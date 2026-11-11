@@ -108,3 +108,38 @@ async def test_patch_generation_extracts_complete_block_and_protects_file(tmp_pa
     assert "CMD php artisan serve" in revised
 
 
+@pytest.mark.asyncio
+async def test_patch_generation_remaps_lockfile_to_manifest(tmp_path):
+    from unittest.mock import AsyncMock
+    nodes = SecurityAgentNodes()
+
+    # Create yarn.lock and package.json
+    yarn_lock = tmp_path / "yarn.lock"
+    yarn_lock.write_text("# yarn lockfile v1\n")
+
+    pkg_json = tmp_path / "package.json"
+    pkg_json.write_text('{\n  "dependencies": {\n    "tar": "6.1.11"\n  }\n}\n')
+
+    # LLM should receive package.json and return patched package.json
+    mock_llm_response = '```json\n{\n  "dependencies": {\n    "tar": "6.2.1"\n  }\n}\n```'
+    nodes.llm.generate_code_patch = AsyncMock(return_value=mock_llm_response)
+
+    state = {
+        "work_dir": str(tmp_path),
+        "active_vuln": {
+            "vuln_id": "CVE-2026-75604",
+            "source": "trivy",
+            "severity": "HIGH",
+            "target_file": "yarn.lock",
+            "description": "tar vulnerability"
+        }
+    }
+
+    result = await nodes.patch_generation_node(state)
+    assert result.get("error_message") is None
+    # package.json should have been patched, NOT yarn.lock
+    revised_pkg = pkg_json.read_text()
+    assert '"tar": "6.2.1"' in revised_pkg
+
+
+
