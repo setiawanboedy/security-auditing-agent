@@ -10,6 +10,7 @@ from ..graph.nodes import SecurityAgentNodes
 from ..graph.workflow import create_security_agent_graph
 from ..config import settings
 from ..db.pipeline_db import init_pipeline_db, close_db_pool
+from ..db.auth_db import init_auth_table, restore_auth_sessions_to_runtime
 from .terminal import terminal_router
 from .dashboard import dashboard_router
 from .github_routes import github_router
@@ -20,8 +21,10 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Lifecycle manager: initializes database and restores pipeline history on startup."""
+    """Lifecycle manager: initializes database, restores auth sessions and pipeline history on startup."""
     await init_pipeline_db()
+    await init_auth_table()
+    await restore_auth_sessions_to_runtime()
     await sync_all_from_db()
     yield
     await close_db_pool()

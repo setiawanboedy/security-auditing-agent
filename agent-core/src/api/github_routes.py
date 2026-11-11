@@ -248,7 +248,12 @@ async def github_oauth_callback(
             settings.github_token = access_token
             os.environ["GITHUB_TOKEN"] = access_token
             _save_persistent_token(access_token, method="oauth")
-            logger.info("Successfully authenticated via official GitHub OAuth and persisted session to disk.")
+            try:
+                from ..db.auth_db import save_auth_session
+                await save_auth_session("github", access_token, auth_type="oauth")
+            except Exception as dbe:
+                logger.warning(f"Could not persist GitHub session to DB: {dbe}")
+            logger.info("Successfully authenticated via official GitHub OAuth and persisted session to disk & PostgreSQL.")
             return RedirectResponse(url="/?github=connected", status_code=302)
         else:
             err = data.get("error_description") or data.get("error") or "Token exchange failed"
@@ -268,6 +273,11 @@ async def reload_github_env() -> Dict[str, Any]:
         settings.github_token = token
         os.environ["GITHUB_TOKEN"] = token
         ACTIVE_AUTH_METHOD = "env"
+        try:
+            from ..db.auth_db import save_auth_session
+            await save_auth_session("github", token, auth_type="env")
+        except Exception:
+            pass
         return await get_github_status()
     else:
         return {
@@ -307,6 +317,11 @@ async def connect_github_token(req: ConnectTokenRequest) -> Dict[str, Any]:
     settings.github_token = token
     os.environ["GITHUB_TOKEN"] = token
     _save_persistent_token(token, method="manual")
+    try:
+        from ..db.auth_db import save_auth_session
+        await save_auth_session("github", token, auth_type="manual", account_info=user_data)
+    except Exception as dbe:
+        logger.warning(f"Could not persist GitHub session to DB: {dbe}")
 
     return {
         "status": "connected",
@@ -328,6 +343,11 @@ async def disconnect_github() -> Dict[str, Any]:
     if "GITHUB_TOKEN" in os.environ:
         del os.environ["GITHUB_TOKEN"]
     _clear_persistent_token()
+    try:
+        from ..db.auth_db import delete_auth_session
+        await delete_auth_session("github")
+    except Exception as dbe:
+        logger.warning(f"Could not remove GitHub session from DB: {dbe}")
     return {
         "status": "disconnected",
         "message": "GitHub connection removed."

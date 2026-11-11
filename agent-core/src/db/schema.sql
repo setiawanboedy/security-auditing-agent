@@ -64,4 +64,14 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
 CREATE INDEX IF NOT EXISTS idx_pipeline_runs_created_at ON pipeline_runs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_pipeline_runs_status ON pipeline_runs(status);
 
+-- Persistent Authentication Sessions (GitHub, Gemini API, AGY OAuth)
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    provider VARCHAR(50) PRIMARY KEY, -- 'github', 'gemini', 'agy_oauth'
+    token TEXT NOT NULL,
+    auth_type VARCHAR(50) NOT NULL DEFAULT 'oauth', -- 'oauth', 'pat', 'api_key'
+    account_info JSONB DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+
 

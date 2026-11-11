@@ -391,6 +391,17 @@ async def submit_agy_auth(request: AgyAuthSubmitRequest) -> Dict[str, Any]:
                 except Exception as me:
                     logger.warning(f"Could not write auth marker to {gdir}: {me}")
 
+            try:
+                from ..db.auth_db import save_auth_session
+                await save_auth_session(
+                    provider="agy_oauth",
+                    token="authenticated",
+                    auth_type="google_oauth",
+                    account_info={"authenticated": True, "timestamp": time.time(), "method": "google_oauth"}
+                )
+            except Exception as dbe:
+                logger.warning(f"Could not persist AGY OAuth session to PostgreSQL: {dbe}")
+
             return {
                 "status": "connected",
                 "message": "Successfully authenticated with Google Gemini! Status is now Active."
@@ -460,6 +471,13 @@ async def logout_agy() -> Dict[str, Any]:
                 logger.warning(f"Could not remove keyring file {kf}: {e}")
 
     logger.info(f"AGY logout: cleared {deleted} token/keyring files.")
+    try:
+        from ..db.auth_db import delete_auth_session
+        await delete_auth_session("agy_oauth")
+        await delete_auth_session("gemini")
+    except Exception as dbe:
+        logger.warning(f"Could not remove AGY session from DB: {dbe}")
+
     global _AGY_PROBE_CACHE
     _AGY_PROBE_CACHE["connected"] = False
     _AGY_PROBE_CACHE["last_checked"] = time.time()

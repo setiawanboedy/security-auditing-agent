@@ -107,3 +107,32 @@ class PipelineRunRepository:
         return await load_pipeline_runs(limit=limit)
 
 
+class AuthSessionRepository:
+    """Repository handling persistence of authentication sessions (GitHub, Gemini) in PostgreSQL."""
+
+    def __init__(self, pool=None):
+        self.pool = pool
+
+    async def save_session(
+        self,
+        provider: str,
+        token: str,
+        auth_type: str = "oauth",
+        account_info: Optional[Dict[str, Any]] = None
+    ):
+        """Save or update an authentication session."""
+        from .auth_db import save_auth_session
+        await save_auth_session(provider, token, auth_type, account_info)
+
+    async def get_session(self, provider: str) -> Optional[Dict[str, Any]]:
+        """Retrieve an authentication session by provider."""
+        from .auth_db import get_auth_session
+        return await get_auth_session(provider)
+
+    async def delete_session(self, provider: str):
+        """Remove an authentication session."""
+        from .auth_db import delete_auth_session
+        await delete_auth_session(provider)
+
+
+
