@@ -51,6 +51,15 @@ class StepLogger:
                 return step
         return None
 
+    def _trigger_db_sync(self):
+        try:
+            import asyncio
+            from ..api.store import persist_run
+            loop = asyncio.get_running_loop()
+            loop.create_task(persist_run(self.run_id))
+        except Exception:
+            pass
+
     def start_step(self, step_id: str, message: Optional[str] = None):
         self._init_steps()
         step = self._get_step(step_id)
@@ -59,6 +68,7 @@ class StepLogger:
             self._step_start_times[step_id] = time.time()
             if message:
                 self.log(step_id, message)
+            self._trigger_db_sync()
 
     def log(self, step_id: str, message: str, level: str = "INFO"):
         self._init_steps()
@@ -67,6 +77,8 @@ class StepLogger:
             ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
             formatted = f"[{ts}] [{level.upper()}] {message}"
             step["logs"].append(formatted)
+            if level.upper() in ("OK", "ERROR"):
+                self._trigger_db_sync()
 
     def complete_step(self, step_id: str, message: Optional[str] = None):
         step = self._get_step(step_id)
@@ -78,6 +90,7 @@ class StepLogger:
                 step["duration"] = f"{elapsed}s"
             if message:
                 self.log(step_id, message, level="OK")
+            self._trigger_db_sync()
 
     def fail_step(self, step_id: str, error_message: str):
         step = self._get_step(step_id)
@@ -88,3 +101,4 @@ class StepLogger:
                 elapsed = round(time.time() - start_t, 1)
                 step["duration"] = f"{elapsed}s"
             self.log(step_id, error_message, level="ERROR")
+            self._trigger_db_sync()

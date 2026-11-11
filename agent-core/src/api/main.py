@@ -1,6 +1,7 @@
 import uuid
 import logging
 from typing import Dict, Any, Optional, List
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, BackgroundTasks, HTTPException
 from pydantic import BaseModel, Field
 
@@ -8,17 +9,29 @@ from ..schemas.state import SecurityAgentState, VulnerabilityItem
 from ..graph.nodes import SecurityAgentNodes
 from ..graph.workflow import create_security_agent_graph
 from ..config import settings
+from ..db.pipeline_db import init_pipeline_db, close_db_pool
 from .terminal import terminal_router
 from .dashboard import dashboard_router
 from .github_routes import github_router
-from .store import RUNS_STORE
+from .store import RUNS_STORE, sync_all_from_db, persist_run
 
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Lifecycle manager: initializes database and restores pipeline history on startup."""
+    await init_pipeline_db()
+    await sync_all_from_db()
+    yield
+    await close_db_pool()
+
 
 app = FastAPI(
     title="Autonomous Security Auditing Agent Core",
     version="0.1.0",
-    description="LangGraph-powered Autonomous Security Auditing & Auto-Remediation Bot"
+    description="LangGraph-powered Autonomous Security Auditing & Auto-Remediation Bot",
+    lifespan=lifespan
 )
 
 # Include Dashboard, Web Terminal, and GitHub routers
@@ -54,6 +67,7 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
     try:
         RUNS_STORE[run_id]["status"] = "RUNNING"
         RUNS_STORE[run_id]["stage"] = "scanning_and_triaging"
+        await persist_run(run_id)
 
         # Invoke LangGraph
         result = await agent_graph.ainvoke(initial_state)
@@ -65,6 +79,7 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
         RUNS_STORE[run_id]["detected_vulns"] = final_state.get("detected_vulns", [])
         RUNS_STORE[run_id]["is_verified"] = final_state.get("is_verified", False)
         RUNS_STORE[run_id]["pr_url"] = final_state.get("pr_url")
+        await persist_run(run_id)
 
         logger.info(f"Pipeline run {run_id} finished. PR URL: {final_state.get('pr_url')}")
     except Exception as e:
@@ -79,6 +94,7 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
                 if step.get("status") == "in_progress":
                     step["status"] = "failed"
                     step["logs"].append(f"[ERROR] Step execution aborted: {err_msg}")
+        await persist_run(run_id)
 
 
 @app.get("/health")
@@ -128,6 +144,7 @@ async def dispatch_scan(request: ScanTriggerRequest, background_tasks: Backgroun
         "is_verified": False,
         "pr_url": None
     }
+    await persist_run(run_id)
 
     # Dispatch to background task execution
     background_tasks.add_task(execute_agent_pipeline, run_id, initial_state)
@@ -173,6 +190,7 @@ async def handle_human_callback(request: ApprovalCallbackRequest) -> Dict[str, A
         pr_url = delivery_res.get("pr_url")
         run_data["pr_url"] = pr_url
         run_data["status"] = "PR_CREATED"
+        await persist_run(run_id)
         return {
             "status": "approved",
             "message": "Human approval granted. Pull Request submitted.",
@@ -180,6 +198,7 @@ async def handle_human_callback(request: ApprovalCallbackRequest) -> Dict[str, A
         }
     else:
         run_data["status"] = "REJECTED"
+        await persist_run(run_id)
         return {
             "status": "rejected",
             "message": f"Remediation rejected by human reviewer. Reason: {request.feedback or 'None'}"

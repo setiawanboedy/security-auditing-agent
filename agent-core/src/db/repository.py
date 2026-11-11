@@ -83,3 +83,27 @@ class VulnerabilityRepository:
         async with self.pool.acquire() as conn:
             return await conn.fetchval(query, repo_name, vuln_id)
 
+
+class PipelineRunRepository:
+    """Repository handling persistence of pipeline runs, logs, and state in PostgreSQL."""
+
+    def __init__(self, pool=None):
+        self.pool = pool
+
+    async def _resolve_pool(self):
+        if self.pool is not None:
+            return self.pool
+        from .pipeline_db import get_db_pool
+        return await get_db_pool()
+
+    async def save_run(self, run_data: Dict[str, Any]):
+        """Persist or update a pipeline run."""
+        from .pipeline_db import save_pipeline_run
+        await save_pipeline_run(run_data)
+
+    async def load_runs(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """Retrieve recent pipeline runs ordered chronologically."""
+        from .pipeline_db import load_pipeline_runs
+        return await load_pipeline_runs(limit=limit)
+
+

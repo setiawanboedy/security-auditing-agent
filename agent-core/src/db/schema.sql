@@ -43,3 +43,25 @@ CREATE TABLE IF NOT EXISTS patch_history (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Active Pipeline Runs & Real-time Execution History
+CREATE TABLE IF NOT EXISTS pipeline_runs (
+    run_id VARCHAR(64) PRIMARY KEY,
+    repo_name VARCHAR(255) NOT NULL,
+    repo_url TEXT NOT NULL,
+    target_branch VARCHAR(128) NOT NULL DEFAULT 'main',
+    status VARCHAR(64) NOT NULL,
+    stage VARCHAR(128),
+    steps JSONB DEFAULT '[]'::jsonb,
+    state JSONB DEFAULT '{}'::jsonb,
+    detected_vulns JSONB DEFAULT '[]'::jsonb,
+    is_verified BOOLEAN DEFAULT FALSE,
+    pr_url TEXT,
+    error TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pipeline_runs_created_at ON pipeline_runs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pipeline_runs_status ON pipeline_runs(status);
+
+
