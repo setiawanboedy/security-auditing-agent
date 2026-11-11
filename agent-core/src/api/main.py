@@ -12,6 +12,13 @@ from ..graph.workflow import create_security_agent_graph
 from ..config import settings
 from ..db.pipeline_db import init_pipeline_db, close_db_pool
 from ..db.auth_db import init_auth_table, restore_auth_sessions_to_runtime
+from ..db.schedule_db import (
+    init_schedule_table,
+    get_scheduled_repositories,
+    get_active_scheduled_repositories,
+    save_scheduled_repositories,
+    update_repo_last_scan
+)
 from .terminal import terminal_router
 from .dashboard import dashboard_router
 from .github_routes import github_router
@@ -26,6 +33,7 @@ async def lifespan(app: FastAPI):
     """Lifecycle manager: initializes database, restores auth sessions and pipeline history on startup."""
     await init_pipeline_db()
     await init_auth_table()
+    await init_schedule_table()
     await restore_auth_sessions_to_runtime()
     await sync_all_from_db()
     telegram_service.nodes = nodes
@@ -63,6 +71,17 @@ class BatchScanTriggerRequest(BaseModel):
     target_branch: Optional[str] = "main"
 
 
+class ScheduledRepoItem(BaseModel):
+    repo_name: str
+    repo_url: str
+    default_branch: Optional[str] = "main"
+    is_active: bool = True
+
+
+class SaveScheduledReposRequest(BaseModel):
+    repositories: List[ScheduledRepoItem]
+
+
 class ApprovalCallbackRequest(BaseModel):
     run_id: str
     vuln_id: str
@@ -97,6 +116,10 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
                     step["logs"].append("[INFO] Step skipped: No active vulnerability required remediation.")
 
         await persist_run(run_id)
+        try:
+            await update_repo_last_scan(RUNS_STORE[run_id]["repo_name"], RUNS_STORE[run_id]["status"])
+        except Exception:
+            pass
 
         logger.info(f"Pipeline run {run_id} finished. PR URL: {final_state.get('pr_url')}")
     except asyncio.CancelledError:
@@ -107,6 +130,10 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
         step_logger = StepLogger(run_id)
         step_logger.stop_all_steps("Pipeline execution was stopped by user.")
         await persist_run(run_id)
+        try:
+            await update_repo_last_scan(RUNS_STORE[run_id]["repo_name"], "STOPPED")
+        except Exception:
+            pass
         raise
     except Exception as e:
         logger.error(f"Pipeline run {run_id} encountered an error: {repr(e)}", exc_info=True)
@@ -121,40 +148,38 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
                     step["status"] = "failed"
                     step["logs"].append(f"[ERROR] Step execution aborted: {err_msg}")
         await persist_run(run_id)
+        try:
+            await update_repo_last_scan(RUNS_STORE[run_id]["repo_name"], "FAILED")
+        except Exception:
+            pass
     finally:
         ACTIVE_RUN_TASKS.pop(run_id, None)
 
 
-@app.get("/health")
-async def health_check() -> Dict[str, Any]:
-    return {
-        "status": "healthy",
-        "service": "security-agent-core",
-        "version": "0.1.0"
-    }
-
-
-@app.post("/scan/dispatch")
-async def dispatch_scan(request: ScanTriggerRequest, background_tasks: BackgroundTasks) -> Dict[str, Any]:
-    """Endpoint triggered by n8n or Webhook to start an autonomous audit run."""
+async def dispatch_single_scan(
+    repo_url: str,
+    target_branch: Optional[str] = "main",
+    work_dir: Optional[str] = None
+) -> Dict[str, Any]:
+    """Shared core function to initialize and queue an autonomous audit run."""
     run_id = f"run-{uuid.uuid4().hex[:8]}"
-    repo_name = request.repo_url.rstrip("/").split("/")[-1].replace(".git", "")
-    work_dir = request.work_dir or f"{settings.workspace_path}/{repo_name}"
+    repo_name = repo_url.rstrip("/").split("/")[-1].replace(".git", "")
+    resolved_work_dir = work_dir or f"{settings.workspace_path}/{repo_name}"
 
     initial_state = SecurityAgentState(
         run_id=run_id,
-        repo_url=request.repo_url,
+        repo_url=repo_url,
         repo_name=repo_name,
-        target_branch=request.target_branch or "main",
-        work_dir=work_dir
+        target_branch=target_branch or "main",
+        work_dir=resolved_work_dir
     )
 
     from ..graph.step_logger import StepLogger
     RUNS_STORE[run_id] = {
         "run_id": run_id,
         "repo_name": repo_name,
-        "repo_url": request.repo_url,
-        "target_branch": request.target_branch or "main",
+        "repo_url": repo_url,
+        "target_branch": target_branch or "main",
         "status": "QUEUED",
         "stage": "initialized",
         "steps": [
@@ -174,7 +199,6 @@ async def dispatch_scan(request: ScanTriggerRequest, background_tasks: Backgroun
     }
     await persist_run(run_id)
 
-    # Dispatch to background task execution and retain task handle for cancellation
     task = asyncio.create_task(execute_agent_pipeline(run_id, initial_state))
     ACTIVE_RUN_TASKS[run_id] = task
 
@@ -183,6 +207,131 @@ async def dispatch_scan(request: ScanTriggerRequest, background_tasks: Backgroun
         "status": "QUEUED",
         "repo_name": repo_name,
         "message": f"Scan job {run_id} queued for execution."
+    }
+
+
+@app.get("/health")
+async def health_check() -> Dict[str, Any]:
+    return {
+        "status": "healthy",
+        "service": "security-agent-core",
+        "version": "0.1.0"
+    }
+
+
+@app.post("/scan/dispatch")
+async def dispatch_scan(request: ScanTriggerRequest) -> Dict[str, Any]:
+    """Endpoint triggered by n8n or Webhook to start an autonomous audit run."""
+    return await dispatch_single_scan(
+        repo_url=request.repo_url,
+        target_branch=request.target_branch,
+        work_dir=request.work_dir
+    )
+
+
+@app.get("/api/schedule/repos")
+async def get_schedule_repos_endpoint() -> Dict[str, Any]:
+    """Return all user repos with their current schedule status and active scheduled repos."""
+    from .github_routes import list_github_repositories
+    github_repos = await list_github_repositories()
+    scheduled_db_repos = await get_scheduled_repositories()
+
+    sched_map = {r["repo_name"]: r for r in scheduled_db_repos}
+
+    merged_repos = []
+    for gr in github_repos:
+        r_name = gr.get("name")
+        is_sched = sched_map.get(r_name, {}).get("is_active", False) if r_name in sched_map else False
+        last_scanned = sched_map.get(r_name, {}).get("last_scanned_at") if r_name in sched_map else None
+        last_status = sched_map.get(r_name, {}).get("last_status") if r_name in sched_map else None
+        merged_repos.append({
+            "repo_name": r_name,
+            "full_name": gr.get("full_name"),
+            "repo_url": gr.get("clone_url"),
+            "default_branch": gr.get("default_branch", "main"),
+            "private": gr.get("private", False),
+            "language": gr.get("language"),
+            "description": gr.get("description"),
+            "is_scheduled": is_sched,
+            "last_scanned_at": last_scanned,
+            "last_status": last_status
+        })
+
+    gh_names = {gr.get("name") for gr in github_repos}
+    for sr in scheduled_db_repos:
+        if sr["repo_name"] not in gh_names:
+            merged_repos.append({
+                "repo_name": sr["repo_name"],
+                "full_name": sr["repo_name"],
+                "repo_url": sr["repo_url"],
+                "default_branch": sr["default_branch"],
+                "private": False,
+                "language": None,
+                "description": "Custom Scheduled Repository",
+                "is_scheduled": sr["is_active"],
+                "last_scanned_at": sr.get("last_scanned_at"),
+                "last_status": sr.get("last_status")
+            })
+
+    active_count = sum(1 for r in merged_repos if r["is_scheduled"])
+    return {
+        "repositories": merged_repos,
+        "total": len(merged_repos),
+        "active_scheduled_count": active_count
+    }
+
+
+@app.post("/api/schedule/repos")
+async def save_schedule_repos_endpoint(req: SaveScheduledReposRequest) -> Dict[str, Any]:
+    """Save user's multi-select repository configuration for scheduled scans."""
+    repos_dict = [r.model_dump() for r in req.repositories]
+    ok = await save_scheduled_repositories(repos_dict)
+    return {
+        "status": "success" if ok else "error",
+        "count": len(req.repositories),
+        "message": f"Successfully updated {len(req.repositories)} scheduled repositories."
+    }
+
+
+@app.post("/scan/scheduled/dispatch")
+async def dispatch_scheduled_scans() -> Dict[str, Any]:
+    """Trigger scans for all repositories configured as active in scheduled_repositories."""
+    active_repos = await get_active_scheduled_repositories()
+    if not active_repos:
+        return {
+            "status": "no_repos",
+            "message": "No active repositories configured for scheduled audit. Configure repositories in Dashboard UI.",
+            "dispatched_count": 0,
+            "runs": []
+        }
+
+    dispatched = []
+    for repo in active_repos:
+        repo_url = repo["repo_url"]
+        branch = repo.get("default_branch", "main")
+        res = await dispatch_single_scan(repo_url=repo_url, target_branch=branch)
+        dispatched.append(res)
+        await update_repo_last_scan(repo["repo_name"], "QUEUED")
+
+    return {
+        "status": "dispatched",
+        "dispatched_count": len(dispatched),
+        "message": f"Dispatched scheduled audit for {len(dispatched)} repositories.",
+        "runs": dispatched
+    }
+
+
+@app.post("/scan/batch")
+async def dispatch_batch_scans(request: BatchScanTriggerRequest) -> Dict[str, Any]:
+    """Dispatch scans for multiple specified repositories in batch."""
+    dispatched = []
+    for repo_url in request.repositories:
+        res = await dispatch_single_scan(repo_url=repo_url, target_branch=request.target_branch)
+        dispatched.append(res)
+    return {
+        "status": "dispatched",
+        "dispatched_count": len(dispatched),
+        "runs": dispatched
     }
 
 

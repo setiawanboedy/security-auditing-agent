@@ -20,10 +20,8 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://security-agent-core:8000/scan/dispatch",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={\n  \"repo_url\": \"https://github.com/my-org/core-backend.git\",\n  \"target_branch\": \"main\"\n}"
+        "url": "http://security-agent-core:8000/scan/scheduled/dispatch",
+        "sendBody": false
       },
       "name": "Dispatch Scan to Agent Core",
       "type": "n8n-nodes-base.httpRequest",

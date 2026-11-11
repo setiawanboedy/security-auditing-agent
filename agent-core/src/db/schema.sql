@@ -73,5 +73,19 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
+-- Scheduled Repositories for Periodic Autonomous Auditing
+CREATE TABLE IF NOT EXISTS scheduled_repositories (
+    repo_name VARCHAR(255) PRIMARY KEY,
+    repo_url TEXT NOT NULL,
+    default_branch VARCHAR(128) NOT NULL DEFAULT 'main',
+    is_active BOOLEAN DEFAULT TRUE,
+    last_scanned_at TIMESTAMP WITH TIME ZONE,
+    last_status VARCHAR(64),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_repos_active ON scheduled_repositories(is_active);
+
 
 

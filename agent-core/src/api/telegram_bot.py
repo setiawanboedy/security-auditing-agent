@@ -239,6 +239,18 @@ class TelegramBotService:
 
         logger.info(f"[TelegramBot] Received callback_query from {user_name}: data='{data}'")
 
+        # Security check: authorize caller
+        if self.default_chat_id and str(chat_id) != str(self.default_chat_id):
+            await self.answer_callback_query(cb_id, text="Akses tidak diizinkan.")
+            return
+
+        # Handle on-demand scan trigger via button click: SCAN:<repo_name>
+        if data.startswith("SCAN:"):
+            target_repo_name = data.split(":", 1)[1].strip()
+            await self.answer_callback_query(cb_id, text=f"Memulai audit untuk {target_repo_name}...")
+            await self._trigger_scan_by_name(chat_id, target_repo_name)
+            return
+
         is_approve = data.upper().startswith("APPROVE")
         is_reject = data.upper().startswith("REJECT")
 
@@ -326,6 +338,172 @@ class TelegramBotService:
                 text=f"[REJECTED] Remediasi untuk {repo_name} ({run_id}) telah ditolak oleh @{user_name}."
             )
 
+    async def _trigger_scan_by_name(self, chat_id: str | int, target_repo: str, branch: Optional[str] = None):
+        """Helper to resolve a target repo and trigger dispatch_single_scan."""
+        from .github_routes import list_github_repositories
+        from ..db.schedule_db import get_scheduled_repositories
+        from .main import dispatch_single_scan
+
+        matched_url = None
+        matched_name = target_repo
+        matched_branch = branch or "main"
+
+        # Check if user passed full URL
+        if target_repo.startswith(("http://", "https://", "git@")):
+            matched_url = target_repo
+            matched_name = target_repo.rstrip("/").split("/")[-1].replace(".git", "")
+        else:
+            # Search in connected GitHub repos
+            gh_repos = await list_github_repositories()
+            for r in gh_repos:
+                if r.get("name", "").lower() == target_repo.lower():
+                    matched_url = r.get("clone_url")
+                    matched_name = r.get("name")
+                    matched_branch = branch or r.get("default_branch", "main")
+                    break
+
+            # If still not found, search in scheduled_repositories
+            if not matched_url:
+                sched_repos = await get_scheduled_repositories()
+                for r in sched_repos:
+                    if r.get("repo_name", "").lower() == target_repo.lower():
+                        matched_url = r.get("repo_url")
+                        matched_name = r.get("repo_name")
+                        matched_branch = branch or r.get("default_branch", "main")
+                        break
+
+        if not matched_url:
+            await self.send_message(
+                chat_id=chat_id,
+                text=(
+                    f"[ERROR] Repository '{target_repo}' tidak ditemukan di akun GitHub yang terhubung.\n\n"
+                    f"Tips: Gunakan nama repository yang tepat atau URL lengkap Git:\n"
+                    f"/scan https://github.com/owner/repo.git"
+                )
+            )
+            return
+
+        try:
+            res = await dispatch_single_scan(repo_url=matched_url, target_branch=matched_branch)
+            run_id = res.get("run_id", "unknown")
+            await self.send_message(
+                chat_id=chat_id,
+                text=(
+                    f"[AUDIT DIMULAI]\n\n"
+                    f"Repo: {matched_name}\n"
+                    f"Branch: {matched_branch}\n"
+                    f"Run ID: {run_id}\n\n"
+                    f"Audit keamanan otonom sedang diproses di sandbox Docker. Anda akan menerima notifikasi hasil setelah pengujian selesai."
+                )
+            )
+        except Exception as e:
+            logger.error(f"[TelegramBot] Error dispatching scan for {target_repo}: {e}", exc_info=True)
+            await self.send_message(
+                chat_id=chat_id,
+                text=f"[ERROR] Gagal memulai audit untuk '{target_repo}': {str(e)}"
+            )
+
+    async def _handle_scan_command(self, chat_id: str | int, text: str):
+        """Handle /scan or /audit command with interactive keyboard or target argument."""
+        parts = text.split()
+        # Case 1: /scan scheduled or /scan all
+        if len(parts) >= 2 and parts[1].lower() in ("scheduled", "all", "berkala"):
+            from .main import dispatch_scheduled_scans
+            res = await dispatch_scheduled_scans()
+            count = res.get("dispatched_count", 0)
+            if count == 0:
+                await self.send_message(
+                    chat_id=chat_id,
+                    text="[INFO] Tidak ada repository aktif dalam jadwal. Silakan centang repository target di Dashboard UI."
+                )
+            else:
+                run_list = ", ".join([r.get("run_id", "") for r in res.get("runs", [])[:5]])
+                await self.send_message(
+                    chat_id=chat_id,
+                    text=f"[AUDIT BERKALA DIMULAI] Berhasil memicu audit untuk {count} repository terjadwal:\nRuns: {run_list}"
+                )
+            return
+
+        # Case 2: /scan <target_repo> [branch]
+        if len(parts) >= 2:
+            target = parts[1]
+            branch = parts[2] if len(parts) >= 3 else None
+            await self._trigger_scan_by_name(chat_id, target, branch)
+            return
+
+        # Case 3: /scan without arguments -> Interactive Repo Picker via Inline Keyboard
+        from .github_routes import list_github_repositories
+        from ..db.schedule_db import get_active_scheduled_repositories
+
+        repos = await list_github_repositories()
+        if not repos:
+            sched = await get_active_scheduled_repositories()
+            repos = [{"name": s["repo_name"], "default_branch": s["default_branch"]} for s in sched]
+
+        if not repos:
+            await self.send_message(
+                chat_id=chat_id,
+                text=(
+                    "[PILIH REPOSITORY]\n\n"
+                    "Belum ada repository GitHub yang terhubung.\n"
+                    "Silakan hubungkan akun GitHub di Dashboard UI, atau ketik langsung:\n"
+                    "/scan <git_url> [branch]"
+                )
+            )
+            return
+
+        # Build inline keyboard buttons (max 8 repos, 2 per row)
+        buttons = []
+        current_row = []
+        for r in repos[:8]:
+            repo_name = r.get("name")
+            current_row.append({"text": repo_name, "callback_data": f"SCAN:{repo_name}"})
+            if len(current_row) == 2:
+                buttons.append(current_row)
+                current_row = []
+        if current_row:
+            buttons.append(current_row)
+
+        reply_markup = {"inline_keyboard": buttons}
+        await self.send_message(
+            chat_id=chat_id,
+            text=(
+                "[PILIH REPOSITORY UNTUK AUDIT]\n\n"
+                "Pilih salah satu repository di bawah untuk langsung memulai audit keamanan, "
+                "atau kirim perintah manual:\n/scan <nama_repo_atau_url> [branch]"
+            ),
+            reply_markup=reply_markup
+        )
+
+    async def _handle_scheduled_command(self, chat_id: str | int):
+        """List active scheduled repositories."""
+        from ..db.schedule_db import get_active_scheduled_repositories
+        active_repos = await get_active_scheduled_repositories()
+        if not active_repos:
+            await self.send_message(
+                chat_id=chat_id,
+                text="[INFO] Belum ada repository yang diaktifkan dalam jadwal berkala. Silakan centang repository di Dashboard UI."
+            )
+            return
+
+        lines = ["[DAFTAR REPOSITORY TERJADWAL AKTIF]"]
+        for r in active_repos:
+            status = r.get("last_status") or "Belum di-scan"
+            last_time = r.get("last_scanned_at") or "-"
+            lines.append(f"- {r['repo_name']} ({r['default_branch']})\n  Status: {status} | Waktu: {last_time}")
+
+        lines.append("\nKetik /scan scheduled untuk memulai pemindaian batch sekarang.")
+        await self.send_message(chat_id=chat_id, text="\n".join(lines))
+
+    async def _handle_stop_command(self, chat_id: str | int, text: str):
+        """Stop an ongoing pipeline run."""
+        from .main import stop_pipeline_run
+        parts = text.split()
+        target_id = parts[1] if len(parts) >= 2 else None
+        res = await stop_pipeline_run(target_id)
+        msg = res.get("message", "Operasi selesai.")
+        await self.send_message(chat_id=chat_id, text=f"[STOP PIPELINE] {msg}")
+
     async def process_message(self, message: Dict[str, Any]):
         """Process incoming text commands."""
         text = message.get("text", "").strip()
@@ -333,7 +511,14 @@ class TelegramBotService:
         if not text:
             return
 
-        if text.startswith("/status") or text.startswith("/runs"):
+        # Security check: authorize caller
+        if self.default_chat_id and str(chat_id) != str(self.default_chat_id):
+            await self.send_message(chat_id, "[ACCESS DENIED] Akun Telegram ini tidak memiliki otorisasi.")
+            return
+
+        lower_text = text.lower()
+
+        if lower_text.startswith("/status") or lower_text.startswith("/runs"):
             recent_runs = list(reversed(list(RUNS_STORE.values())))[:5]
             if not recent_runs:
                 await self.send_message(chat_id, "[STATUS] Belum ada pipeline run yang tercatat.")
@@ -349,18 +534,32 @@ class TelegramBotService:
 
             await self.send_message(chat_id, "\n\n".join(lines))
 
-        elif text.startswith("/start") or text.startswith("/help"):
+        elif lower_text.startswith("/scan") or lower_text.startswith("/audit"):
+            await self._handle_scan_command(chat_id, text)
+
+        elif lower_text.startswith("/scheduled") or lower_text.startswith("/repos"):
+            await self._handle_scheduled_command(chat_id)
+
+        elif lower_text.startswith("/stop"):
+            await self._handle_stop_command(chat_id, text)
+
+        elif lower_text.startswith("/start") or lower_text.startswith("/help"):
             help_msg = (
                 "[AUTONOMOUS SECURITY AUDITING BOT]\n\n"
                 "Bot ini mengotomasi audit keamanan kode, verifikasi patch sandbox, dan pengiriman Pull Request dengan Human-in-the-Loop (HITL).\n\n"
-                "Perintah:\n"
-                "- Klik tombol [APPROVE] Open PR untuk membuat Pull Request.\n"
-                "- Klik tombol [REJECT] untuk membatalkan remedi.\n"
-                "- /status : Lihat status pipeline runs terbaru.\n"
-                "- /help : Menampilkan petunjuk ini."
+                "Perintah Utama:\n"
+                "- /scan : Tampilkan tombol pilihan repo untuk memulai audit\n"
+                "- /scan <nama_repo> [branch] : Mulai audit untuk repo tertentu\n"
+                "- /scan scheduled : Mulai audit batch untuk semua repo terjadwal\n"
+                "- /scheduled : Lihat daftar repository yang dijadwalkan berkala\n"
+                "- /status : Cek status dan riwayat pipeline run terbaru\n"
+                "- /stop : Hentikan pipeline audit yang sedang berjalan\n"
+                "- /help : Tampilkan petunjuk ini\n\n"
+                "Saat audit selesai dan terverifikasi di sandbox, bot akan mengirimkan prompt [APPROVE] / [REJECT]."
             )
             await self.send_message(chat_id, help_msg)
 
 
 # Global singleton instance
 telegram_service = TelegramBotService()
+

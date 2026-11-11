@@ -70,6 +70,7 @@ async def test_process_callback_query_approve(mock_runs_store):
     mock_nodes.pr_delivery_node = AsyncMock(return_value={"pr_url": "https://github.com/my-org/sample-vulnerable-repo/pull/99"})
 
     bot = TelegramBotService(nodes=mock_nodes)
+    bot.default_chat_id = "12345"
     bot.answer_callback_query = AsyncMock(return_value=True)
     bot.send_message = AsyncMock(return_value={"ok": True})
 
@@ -100,6 +101,7 @@ async def test_process_callback_query_approve(mock_runs_store):
 @pytest.mark.asyncio
 async def test_process_callback_query_reject(mock_runs_store):
     bot = TelegramBotService()
+    bot.default_chat_id = "54321"
     bot.answer_callback_query = AsyncMock(return_value=True)
     bot.send_message = AsyncMock(return_value={"ok": True})
 
@@ -119,8 +121,26 @@ async def test_process_callback_query_reject(mock_runs_store):
 
 
 @pytest.mark.asyncio
+async def test_process_callback_query_unauthorized(mock_runs_store):
+    bot = TelegramBotService()
+    bot.default_chat_id = "99999"
+    bot.answer_callback_query = AsyncMock(return_value=True)
+
+    cb = {
+        "id": "query-unauth",
+        "data": "APPROVE:run-test1234",
+        "from": {"first_name": "Eve", "username": "eve", "id": 66666},
+        "message": {"chat": {"id": 66666}}
+    }
+
+    await bot.process_callback_query(cb)
+    bot.answer_callback_query.assert_called_once_with("query-unauth", text="Akses tidak diizinkan.")
+
+
+@pytest.mark.asyncio
 async def test_process_message_commands(mock_runs_store):
     bot = TelegramBotService()
+    bot.default_chat_id = "12345"
     bot.send_message = AsyncMock(return_value={"ok": True})
 
     # Test /status

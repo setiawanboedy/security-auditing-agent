@@ -332,16 +332,33 @@
                     <p class="text-xs text-slate-400">Select a connected GitHub repository for end-to-end vulnerability triage & remediation</p>
                 </div>
 
-                <div x-show="githubStatus.connected && githubRepos.length > 0" x-cloak class="flex items-center gap-2 text-xs bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800 text-slate-300">
-                    <svg class="w-3.5 h-3.5 text-blue-400" viewBox="0 0 24 24" fill="currentColor">
-                        <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
-                    </svg>
-                    <span>Connected Repositories:</span>
-                    <span class="font-mono font-semibold text-blue-400" x-text="githubRepos.length"></span>
+                <div class="flex items-center gap-3">
+                    <div class="flex items-center gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                        <button type="button" @click="auditTab = 'single'"
+                                :class="auditTab === 'single' ? 'bg-slate-800 text-white shadow' : 'text-slate-400 hover:text-slate-200'"
+                                class="px-3 py-1.5 text-xs font-medium rounded-lg transition">
+                            Single Immediate Scan
+                        </button>
+                        <button type="button" @click="auditTab = 'scheduled'; fetchScheduledRepos()"
+                                :class="auditTab === 'scheduled' ? 'bg-slate-800 text-white shadow' : 'text-slate-400 hover:text-slate-200'"
+                                class="px-3 py-1.5 text-xs font-medium rounded-lg transition flex items-center gap-1.5">
+                            <span>Scheduled Multi-Repo</span>
+                            <span x-show="activeScheduledCount > 0" class="bg-blue-600/80 text-white text-[10px] px-1.5 py-0.2 rounded-full font-mono" x-text="activeScheduledCount"></span>
+                        </button>
+                    </div>
+
+                    <div x-show="githubStatus.connected && githubRepos.length > 0" x-cloak class="hidden sm:flex items-center gap-2 text-xs bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800 text-slate-300">
+                        <svg class="w-3.5 h-3.5 text-blue-400" viewBox="0 0 24 24" fill="currentColor">
+                            <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
+                        </svg>
+                        <span>Repos:</span>
+                        <span class="font-mono font-semibold text-blue-400" x-text="githubRepos.length"></span>
+                    </div>
                 </div>
             </div>
 
-            <form @submit.prevent="dispatchScan()" class="space-y-4">
+            <!-- View A: Single Immediate Audit Form -->
+            <form x-show="auditTab === 'single'" @submit.prevent="dispatchScan()" class="space-y-4">
 
                 <!-- GitHub Repo Selector View -->
                 <div class="space-y-3">
@@ -438,6 +455,104 @@
                     </div>
                 </div>
             </form>
+
+            <!-- View B: Scheduled Repositories Multi-Select -->
+            <div x-show="auditTab === 'scheduled'" x-cloak class="space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div class="flex items-center gap-2 flex-1 min-w-[200px]">
+                        <input type="text" x-model="scheduledFilter"
+                               placeholder="Filter scheduled repositories..."
+                               class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500 transition">
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <button type="button" @click="setAllScheduled(true)" class="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition text-xs font-medium">
+                            Select All
+                        </button>
+                        <button type="button" @click="setAllScheduled(false)" class="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition text-xs font-medium">
+                            Deselect All
+                        </button>
+                        <button type="button" @click="fetchScheduledRepos()" class="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg transition" title="Refresh">
+                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Repo Checklist Container -->
+                <div class="max-h-80 overflow-y-auto space-y-2 pr-1 border border-slate-800/80 rounded-xl p-3 bg-slate-950/60">
+                    <template x-if="scheduledRepos.length === 0">
+                        <div class="p-6 text-center text-xs text-slate-400">
+                            No repositories found. Sign in with GitHub to load your repositories.
+                        </div>
+                    </template>
+                    <template x-for="repo in filteredScheduledRepos" :key="repo.repo_name">
+                        <div class="flex items-center justify-between p-2.5 rounded-xl border transition cursor-pointer"
+                             :class="repo.is_scheduled ? 'bg-blue-950/20 border-blue-500/40' : 'bg-slate-900 border-slate-800/80 opacity-75'"
+                             @click="repo.is_scheduled = !repo.is_scheduled">
+                            <div class="flex items-center gap-3">
+                                <input type="checkbox" x-model="repo.is_scheduled" class="rounded border-slate-700 bg-slate-950 text-blue-500 w-4 h-4 cursor-pointer" @click.stop>
+                                <div>
+                                    <div class="flex items-center gap-2">
+                                        <span class="font-mono text-xs font-semibold text-white" x-text="repo.repo_name"></span>
+                                        <span class="text-[10px] px-1.5 py-0.5 rounded font-mono"
+                                              :class="repo.private ? 'bg-amber-950/60 text-amber-300 border border-amber-800' : 'bg-emerald-950/60 text-emerald-300 border border-emerald-800'"
+                                              x-text="repo.private ? 'Private' : 'Public'"></span>
+                                        <span x-show="repo.language" class="text-[10px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded" x-text="repo.language"></span>
+                                    </div>
+                                    <div class="text-[11px] text-slate-400 flex items-center gap-2 mt-0.5">
+                                        <span>Branch: <span class="font-mono text-slate-300" x-text="repo.default_branch || 'main'"></span></span>
+                                        <span x-show="repo.last_status" class="text-slate-500">•</span>
+                                        <span x-show="repo.last_status">Last: <span class="font-mono" :class="repo.last_status === 'COMPLETED' || repo.last_status === 'PR_CREATED' ? 'text-emerald-400' : (repo.last_status === 'FAILED' ? 'text-rose-400' : 'text-blue-400')" x-text="repo.last_status"></span></span>
+                                    </div>
+                                </div>
+                            </div>
+                            <div>
+                                <span class="text-xs font-medium px-2 py-1 rounded-lg"
+                                      :class="repo.is_scheduled ? 'bg-emerald-950 text-emerald-400 border border-emerald-800' : 'bg-slate-800 text-slate-400'">
+                                    <span x-text="repo.is_scheduled ? 'Active in Schedule' : 'Disabled'"></span>
+                                </span>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+
+                <!-- Action Buttons Row -->
+                <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <div class="text-xs text-slate-400">
+                        <span class="font-semibold text-white" x-text="activeScheduledCount"></span> repositories active in periodic schedule (02:00 Nightly).
+                    </div>
+                    <div class="flex items-center gap-3">
+                        <button type="button"
+                                @click="saveScheduledRepos()"
+                                :disabled="isSavingSchedule"
+                                class="h-[38px] bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-medium text-xs px-4 rounded-xl shadow transition flex items-center gap-2">
+                            <span x-show="!isSavingSchedule">Save Schedule Selection</span>
+                            <span x-show="isSavingSchedule" class="flex items-center gap-1.5">
+                                <svg class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
+                                <span>Saving...</span>
+                            </span>
+                        </button>
+
+                        <button type="button"
+                                @click="runScheduledBatch()"
+                                :disabled="isDispatchingScheduledBatch || activeScheduledCount === 0"
+                                class="h-[38px] bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium text-xs px-4 rounded-xl shadow transition flex items-center gap-2">
+                            <svg x-show="!isDispatchingScheduledBatch" class="w-3.5 h-3.5 text-white" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                            <span x-show="!isDispatchingScheduledBatch">Run Scheduled Batch Now</span>
+                            <span x-show="isDispatchingScheduledBatch" class="flex items-center gap-1.5">
+                                <svg class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
+                                <span>Dispatching Batch...</span>
+                            </span>
+                        </button>
+                    </div>
+                </div>
+
+                <div x-show="scheduleNotification" x-cloak class="p-3 bg-blue-950/40 border border-blue-500/30 rounded-xl text-xs text-blue-300 flex items-center justify-between">
+                    <span x-text="scheduleNotification"></span>
+                    <button @click="scheduleNotification = ''" class="text-slate-400 hover:text-white">
+                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                </div>
+            </div>
 
             <div x-show="scanNotification" x-cloak class="mt-4 p-3 bg-emerald-950/40 border border-emerald-500/30 rounded-xl text-xs text-emerald-300 flex items-center justify-between">
                 <span x-text="scanNotification"></span>
@@ -718,6 +833,13 @@
                 isStopping: false,
                 scanNotification: '',
 
+                auditTab: 'single',
+                scheduledRepos: [],
+                scheduledFilter: '',
+                isSavingSchedule: false,
+                isDispatchingScheduledBatch: false,
+                scheduleNotification: '',
+
                 runs: [],
                 activeRunId: null,
                 expandedSteps: {},
@@ -740,6 +862,30 @@
                     );
                 },
 
+                get activeScheduledCount() {
+                    return (this.scheduledRepos || []).filter(r => r.is_scheduled).length;
+                },
+
+                get filteredScheduledRepos() {
+                    if (!this.scheduledFilter) return this.scheduledRepos || [];
+                    const q = this.scheduledFilter.toLowerCase();
+                    return (this.scheduledRepos || []).filter(r =>
+                        (r.repo_name && r.repo_name.toLowerCase().includes(q)) ||
+                        (r.full_name && r.full_name.toLowerCase().includes(q)) ||
+                        (r.language && r.language.toLowerCase().includes(q))
+                    );
+                },
+
+                setAllScheduled(val) {
+                    const filtered = this.filteredScheduledRepos;
+                    const names = new Set(filtered.map(r => r.repo_name));
+                    (this.scheduledRepos || []).forEach(r => {
+                        if (names.has(r.repo_name)) {
+                            r.is_scheduled = val;
+                        }
+                    });
+                },
+
                 initDashboard() {
                     const savedRunId = localStorage.getItem('lastActiveRunId');
                     if (savedRunId) {
@@ -759,6 +905,7 @@
                     this.fetchGithubStatus();
                     this.fetchAgyStatus();
                     this.fetchRuns();
+                    this.fetchScheduledRepos();
 
                     // Periodic polling
                     setInterval(() => {
@@ -815,6 +962,71 @@
                     const repo = this.githubRepos.find(r => r.clone_url === this.selectedRepoUrl);
                     if (repo && repo.default_branch) {
                         this.scanForm.targetBranch = repo.default_branch;
+                    }
+                },
+
+                async fetchScheduledRepos() {
+                    try {
+                        const res = await fetch('/api/schedule/repos');
+                        if (res.ok) {
+                            const data = await res.json();
+                            this.scheduledRepos = data.repositories || [];
+                        }
+                    } catch (e) {
+                        console.error('Failed to load scheduled repos:', e);
+                    }
+                },
+
+                async saveScheduledRepos() {
+                    this.isSavingSchedule = true;
+                    this.scheduleNotification = '';
+                    try {
+                        const payload = {
+                            repositories: this.scheduledRepos.map(r => ({
+                                repo_name: r.repo_name,
+                                repo_url: r.repo_url,
+                                default_branch: r.default_branch || 'main',
+                                is_active: !!r.is_scheduled
+                            }))
+                        };
+                        const res = await fetch('/api/schedule/repos', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(payload)
+                        });
+                        const data = await res.json();
+                        if (res.ok) {
+                            this.scheduleNotification = 'Berhasil menyimpan jadwal untuk ' + this.activeScheduledCount + ' repository aktif.';
+                        } else {
+                            this.scheduleNotification = 'Gagal menyimpan: ' + (data.detail || 'Error');
+                        }
+                    } catch (e) {
+                        this.scheduleNotification = 'Gagal menyimpan konfigurasi: ' + e.message;
+                    } finally {
+                        this.isSavingSchedule = false;
+                    }
+                },
+
+                async runScheduledBatch() {
+                    if (this.activeScheduledCount === 0) {
+                        alert('Tidak ada repository yang aktif dijadwalkan. Silakan centang repository terlebih dahulu.');
+                        return;
+                    }
+                    this.isDispatchingScheduledBatch = true;
+                    this.scheduleNotification = '';
+                    try {
+                        const res = await fetch('/scan/scheduled/dispatch', { method: 'POST' });
+                        const data = await res.json();
+                        if (res.ok && data.dispatched_count > 0) {
+                            this.scheduleNotification = 'Berhasil memicu audit batch untuk ' + data.dispatched_count + ' repository.';
+                            this.fetchRuns();
+                        } else {
+                            this.scheduleNotification = data.message || 'Tidak ada repository yang diproses.';
+                        }
+                    } catch (e) {
+                        this.scheduleNotification = 'Gagal memicu batch scan: ' + e.message;
+                    } finally {
+                        this.isDispatchingScheduledBatch = false;
                     }
                 },
 
