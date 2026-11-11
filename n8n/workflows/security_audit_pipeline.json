@@ -56,13 +56,13 @@
                   {
                     "text": "[APPROVE] Open PR",
                     "additionalFields": {
-                      "callback_data": "=APPROVE_{{ $json.body.vuln_id }}"
+                      "callback_data": "=APPROVE:{{ $json.body.run_id }}"
                     }
                   },
                   {
                     "text": "[REJECT]",
                     "additionalFields": {
-                      "callback_data": "=REJECT_{{ $json.body.vuln_id }}"
+                      "callback_data": "=REJECT:{{ $json.body.run_id }}"
                     }
                   }
                 ]

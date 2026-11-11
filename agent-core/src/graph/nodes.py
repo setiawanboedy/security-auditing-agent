@@ -472,6 +472,20 @@ class SecurityAgentNodes:
                     logger.info(f"Dispatched HITL notification to n8n webhook: {webhook_endpoint}")
             except Exception as e:
                 logger.warning(f"Could not reach n8n approval webhook ({webhook_endpoint}): {e}")
+                if telegram_chat_id:
+                    try:
+                        from ..api.telegram_bot import telegram_service
+                        await telegram_service.send_approval_prompt(
+                            chat_id=telegram_chat_id,
+                            run_id=state.get("run_id"),
+                            repo_name=state.get("repo_name"),
+                            vuln_id=active_vuln.vuln_id,
+                            severity=active_vuln.severity,
+                            target_file=active_vuln.target_file
+                        )
+                        logger.info("Dispatched HITL notification directly via Telegram service fallback.")
+                    except Exception as te:
+                        logger.warning(f"Failed to dispatch direct Telegram fallback: {te}")
 
         auto_approve = os.environ.get("AUTO_APPROVE", "true").lower() in ("true", "1", "yes")
         is_verified = state.get("is_verified", False)

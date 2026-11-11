@@ -15,6 +15,7 @@ from ..db.auth_db import init_auth_table, restore_auth_sessions_to_runtime
 from .terminal import terminal_router
 from .dashboard import dashboard_router
 from .github_routes import github_router
+from .telegram_bot import telegram_service
 from .store import RUNS_STORE, sync_all_from_db, persist_run, ACTIVE_RUN_TASKS
 
 logger = logging.getLogger(__name__)
@@ -27,7 +28,10 @@ async def lifespan(app: FastAPI):
     await init_auth_table()
     await restore_auth_sessions_to_runtime()
     await sync_all_from_db()
+    telegram_service.nodes = nodes
+    await telegram_service.start()
     yield
+    await telegram_service.stop()
     await close_db_pool()
 
 
@@ -257,7 +261,8 @@ async def handle_human_callback(request: ApprovalCallbackRequest) -> Dict[str, A
         raise HTTPException(status_code=404, detail="Scan run not found.")
 
     run_data = RUNS_STORE[run_id]
-    current_state_dict = run_data.get("state", {})
+    current_state_dict = dict(run_data.get("state", {}))
+    current_state_dict["run_id"] = run_id
     current_state_dict["human_approved"] = request.approved
 
     if request.approved:
@@ -280,3 +285,13 @@ async def handle_human_callback(request: ApprovalCallbackRequest) -> Dict[str, A
             "status": "rejected",
             "message": f"Remediation rejected by human reviewer. Reason: {request.feedback or 'None'}"
         }
+
+
+@app.post("/api/telegram/webhook")
+async def handle_telegram_webhook(request: Dict[str, Any]) -> Dict[str, Any]:
+    """Webhook endpoint for receiving Telegram updates directly if webhook mode is used."""
+    if "callback_query" in request:
+        asyncio.create_task(telegram_service.process_callback_query(request["callback_query"]))
+    elif "message" in request:
+        asyncio.create_task(telegram_service.process_message(request["message"]))
+    return {"ok": True}
