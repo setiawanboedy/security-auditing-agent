@@ -90,7 +90,15 @@ class AgyClient:
             stderr=asyncio.subprocess.PIPE,
             env=env
         )
-        stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=180)
+        try:
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=180)
+        except (asyncio.CancelledError, asyncio.TimeoutError):
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+            raise
 
         if proc.returncode != 0:
             err_msg = stderr_bytes.decode(errors="replace").strip()

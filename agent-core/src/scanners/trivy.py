@@ -90,7 +90,15 @@ class TrivyScanner(BaseScanner):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
-        stdout, stderr = await process.communicate()
+        try:
+            stdout, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            try:
+                process.kill()
+                await process.wait()
+            except Exception:
+                pass
+            raise
 
         if process.returncode != 0:
             err_msg = stderr.decode().strip()

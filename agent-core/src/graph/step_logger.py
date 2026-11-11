@@ -102,3 +102,20 @@ class StepLogger:
                 step["duration"] = f"{elapsed}s"
             self.log(step_id, error_message, level="ERROR")
             self._trigger_db_sync()
+
+    def stop_all_steps(self, reason: str = "Pipeline execution was stopped by user."):
+        self._init_steps()
+        run_data = self.store.get(self.run_id)
+        if not run_data or "steps" not in run_data:
+            return
+        for step in run_data["steps"]:
+            if step["status"] == "in_progress":
+                step["status"] = "failed"
+                start_t = self._step_start_times.get(step["id"])
+                if start_t:
+                    elapsed = round(time.time() - start_t, 1)
+                    step["duration"] = f"{elapsed}s"
+                self.log(step["id"], reason, level="WARN")
+            elif step["status"] == "queued":
+                step["status"] = "failed"
+        self._trigger_db_sync()

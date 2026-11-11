@@ -138,6 +138,13 @@ class DockerSandboxRunner:
                 stdout=stdout,
                 stderr=stderr
             )
+        except asyncio.CancelledError:
+            try:
+                process.kill()
+                await process.wait()
+            except Exception:
+                pass
+            raise
         except asyncio.TimeoutError:
             logger.error(f"Sandbox test timed out after {self.timeout_seconds}s")
             return TestRunResult(

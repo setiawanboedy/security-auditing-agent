@@ -409,10 +409,10 @@
                                placeholder="main"
                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-blue-500 transition">
                     </div>
-                    <div class="md:col-span-2 flex items-end">
+                    <div class="md:col-span-2 flex items-end gap-3">
                         <button type="submit"
                                 :disabled="isDispatching || !scanForm.repoUrl"
-                                class="w-full h-[40px] bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium text-sm px-4 rounded-xl shadow transition flex items-center justify-center gap-2">
+                                class="flex-1 h-[40px] bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium text-sm px-4 rounded-xl shadow transition flex items-center justify-center gap-2">
                             <svg x-show="!isDispatching" class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="currentColor">
                                 <polygon points="5 3 19 12 5 21 5 3"/>
                             </svg>
@@ -421,6 +421,19 @@
                                 <svg class="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
                                 <span>Dispatching Agent Pipeline...</span>
                             </span>
+                        </button>
+
+                        <button type="button"
+                                x-show="activeRun && (activeRun.status === 'RUNNING' || activeRun.status === 'QUEUED')"
+                                x-cloak
+                                @click="stopPipeline(activeRun.run_id)"
+                                :disabled="isStopping"
+                                class="h-[40px] bg-rose-600/90 hover:bg-rose-600 text-white font-medium text-xs px-4 rounded-xl shadow transition flex items-center justify-center gap-2 disabled:opacity-50 border border-rose-500">
+                            <svg x-show="!isStopping" class="w-3.5 h-3.5 text-white" viewBox="0 0 24 24" fill="currentColor">
+                                <rect x="5" y="5" width="14" height="14" rx="2"/>
+                            </svg>
+                            <svg x-show="isStopping" class="animate-spin w-3.5 h-3.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
+                            <span x-text="isStopping ? 'Stopping...' : 'Stop Pipeline'"></span>
                         </button>
                     </div>
                 </div>
@@ -512,13 +525,29 @@
                             'bg-blue-500/10 text-blue-400 border-blue-500/20': activeRun && activeRun.status === 'RUNNING',
                             'bg-amber-500/10 text-amber-400 border-amber-500/20': activeRun && activeRun.status === 'QUEUED',
                             'bg-emerald-500/10 text-emerald-400 border-emerald-500/20': activeRun && activeRun.status === 'COMPLETED',
-                            'bg-red-500/10 text-red-400 border-red-500/20': activeRun && activeRun.status === 'FAILED'
+                            'bg-red-500/10 text-red-400 border-red-500/20': activeRun && activeRun.status === 'FAILED',
+                            'bg-rose-500/10 text-rose-400 border-rose-500/20': activeRun && activeRun.status === 'STOPPED'
                         }" class="text-xs font-semibold px-3 py-1 rounded-full border flex items-center gap-1.5">
                             <svg x-show="activeRun && activeRun.status === 'RUNNING'" class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
                             <svg x-show="activeRun && activeRun.status === 'COMPLETED'" class="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
                             <svg x-show="activeRun && activeRun.status === 'FAILED'" class="w-3.5 h-3.5 text-red-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                            <svg x-show="activeRun && activeRun.status === 'STOPPED'" class="w-3.5 h-3.5 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
                             <span x-text="activeRun ? activeRun.status : ''"></span>
                         </span>
+
+                        <!-- Stop Pipeline Button -->
+                        <button type="button"
+                                x-show="activeRun && (activeRun.status === 'RUNNING' || activeRun.status === 'QUEUED')"
+                                x-cloak
+                                @click="stopPipeline(activeRun.run_id)"
+                                :disabled="isStopping"
+                                class="bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 text-xs font-medium px-3 py-1 rounded-full transition flex items-center gap-1.5 shadow-sm disabled:opacity-50">
+                            <svg x-show="!isStopping" class="w-3 h-3 text-rose-400" viewBox="0 0 24 24" fill="currentColor">
+                                <rect x="5" y="5" width="14" height="14" rx="2"/>
+                            </svg>
+                            <svg x-show="isStopping" class="animate-spin w-3 h-3 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
+                            <span x-text="isStopping ? 'Stopping...' : 'Stop Pipeline'"></span>
+                        </button>
                     </div>
                 </div>
 
@@ -662,6 +691,7 @@
                     targetBranch: 'main'
                 },
                 isDispatching: false,
+                isStopping: false,
                 scanNotification: '',
 
                 runs: [],
@@ -870,6 +900,28 @@
                         this.scanNotification = 'Failed to dispatch scan.';
                     } finally {
                         this.isDispatching = false;
+                    }
+                },
+
+                async stopPipeline(runId) {
+                    const targetId = runId || (this.activeRun ? this.activeRun.run_id : null);
+                    if (!targetId) return;
+                    if (!confirm('Stop this active pipeline run? Any running tasks will be safely terminated.')) return;
+                    this.isStopping = true;
+                    try {
+                        const res = await fetch(`/api/scan/${targetId}/stop`, { method: 'POST' });
+                        const data = await res.json();
+                        if (res.ok) {
+                            this.scanNotification = `Pipeline run ${targetId} stopped successfully.`;
+                            await this.fetchRuns();
+                        } else {
+                            this.scanNotification = `Failed to stop pipeline: ${data.detail || data.message || 'Unknown error'}`;
+                        }
+                    } catch (e) {
+                        console.error('Error stopping pipeline:', e);
+                        this.scanNotification = 'Network error while attempting to stop pipeline.';
+                    } finally {
+                        this.isStopping = false;
                     }
                 },
 

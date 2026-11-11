@@ -6,6 +6,9 @@ logger = logging.getLogger(__name__)
 # Fast in-memory cache for active and historical pipeline runs
 RUNS_STORE: Dict[str, Dict[str, Any]] = {}
 
+# Active asyncio Tasks for cancellation
+ACTIVE_RUN_TASKS: Dict[str, Any] = {}
+
 
 async def persist_run(run_id: str):
     """Save the current state of a run in RUNS_STORE to PostgreSQL."""

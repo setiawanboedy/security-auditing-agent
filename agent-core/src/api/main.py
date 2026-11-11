@@ -1,5 +1,6 @@
 import uuid
 import logging
+import asyncio
 from typing import Dict, Any, Optional, List
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, BackgroundTasks, HTTPException
@@ -14,7 +15,7 @@ from ..db.auth_db import init_auth_table, restore_auth_sessions_to_runtime
 from .terminal import terminal_router
 from .dashboard import dashboard_router
 from .github_routes import github_router
-from .store import RUNS_STORE, sync_all_from_db, persist_run
+from .store import RUNS_STORE, sync_all_from_db, persist_run, ACTIVE_RUN_TASKS
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,15 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
         await persist_run(run_id)
 
         logger.info(f"Pipeline run {run_id} finished. PR URL: {final_state.get('pr_url')}")
+    except asyncio.CancelledError:
+        logger.info(f"Pipeline run {run_id} was cancelled/stopped by user.")
+        RUNS_STORE[run_id]["status"] = "STOPPED"
+        RUNS_STORE[run_id]["error"] = "Pipeline execution was stopped by user."
+        from ..graph.step_logger import StepLogger
+        step_logger = StepLogger(run_id)
+        step_logger.stop_all_steps("Pipeline execution was stopped by user.")
+        await persist_run(run_id)
+        raise
     except Exception as e:
         logger.error(f"Pipeline run {run_id} encountered an error: {repr(e)}", exc_info=True)
         RUNS_STORE[run_id]["status"] = "FAILED"
@@ -98,6 +108,8 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
                     step["status"] = "failed"
                     step["logs"].append(f"[ERROR] Step execution aborted: {err_msg}")
         await persist_run(run_id)
+    finally:
+        ACTIVE_RUN_TASKS.pop(run_id, None)
 
 
 @app.get("/health")
@@ -149,14 +161,67 @@ async def dispatch_scan(request: ScanTriggerRequest, background_tasks: Backgroun
     }
     await persist_run(run_id)
 
-    # Dispatch to background task execution
-    background_tasks.add_task(execute_agent_pipeline, run_id, initial_state)
+    # Dispatch to background task execution and retain task handle for cancellation
+    task = asyncio.create_task(execute_agent_pipeline(run_id, initial_state))
+    ACTIVE_RUN_TASKS[run_id] = task
 
     return {
         "run_id": run_id,
         "status": "QUEUED",
         "repo_name": repo_name,
         "message": f"Scan job {run_id} queued for execution."
+    }
+
+
+@app.post("/scan/stop")
+@app.post("/api/scan/stop")
+@app.post("/scan/stop/{run_id}")
+@app.post("/api/scan/{run_id}/stop")
+async def stop_pipeline_run(run_id: Optional[str] = None) -> Dict[str, Any]:
+    """Stop/cancel an actively running or queued security pipeline run."""
+    target_run_id = run_id
+    if not target_run_id:
+        for r_id in reversed(list(RUNS_STORE.keys())):
+            if RUNS_STORE[r_id].get("status") in ("RUNNING", "QUEUED"):
+                target_run_id = r_id
+                break
+
+    if not target_run_id:
+        return {
+            "status": "idle",
+            "message": "No active or queued pipeline runs to stop."
+        }
+
+    if target_run_id not in RUNS_STORE:
+        raise HTTPException(status_code=404, detail=f"Pipeline run {target_run_id} not found.")
+
+    run_data = RUNS_STORE[target_run_id]
+    current_status = run_data.get("status")
+
+    if current_status in ("COMPLETED", "FAILED", "STOPPED", "REJECTED", "PR_CREATED"):
+        return {
+            "run_id": target_run_id,
+            "status": current_status,
+            "message": f"Pipeline run {target_run_id} is already in terminal state: {current_status}."
+        }
+
+    # Cancel active asyncio task if present
+    task = ACTIVE_RUN_TASKS.get(target_run_id)
+    if task and not task.done():
+        task.cancel()
+
+    run_data["status"] = "STOPPED"
+    run_data["error"] = "Pipeline execution was stopped by user."
+    from ..graph.step_logger import StepLogger
+    step_logger = StepLogger(target_run_id)
+    step_logger.stop_all_steps("Pipeline execution was stopped by user.")
+    await persist_run(target_run_id)
+
+    logger.info(f"Pipeline run {target_run_id} stopped by user.")
+    return {
+        "run_id": target_run_id,
+        "status": "STOPPED",
+        "message": f"Pipeline run {target_run_id} successfully stopped."
     }
 
 

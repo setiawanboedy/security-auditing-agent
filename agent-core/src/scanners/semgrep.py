@@ -128,7 +128,15 @@ class SemgrepScanner(BaseScanner):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
-        stdout, stderr = await process.communicate()
+        try:
+            stdout, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            try:
+                process.kill()
+                await process.wait()
+            except Exception:
+                pass
+            raise
 
         # Semgrep returns 0 on clean or findings, non-zero on fatal errors
         if process.returncode not in (0, 1) and not stdout:

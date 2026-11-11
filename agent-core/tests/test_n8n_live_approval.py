@@ -20,3 +20,4 @@ def test_live_n8n_approval_webhook():
     resp = requests.post(endpoint, json=payload, timeout=10)
     assert resp.status_code == 200, f"Expected 200 OK, got {resp.status_code}: {resp.text}"
     assert resp.json().get("message") == "Workflow was started"
+
