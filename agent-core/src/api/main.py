@@ -101,11 +101,12 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
 
         # Update store with final state results
         final_state = result if isinstance(result, dict) else result.model_dump()
-        RUNS_STORE[run_id]["status"] = "COMPLETED"
+        pr_url = final_state.get("pr_url")
+        RUNS_STORE[run_id]["status"] = "PR_CREATED" if pr_url else "COMPLETED"
         RUNS_STORE[run_id]["state"] = final_state
         RUNS_STORE[run_id]["detected_vulns"] = final_state.get("detected_vulns", [])
         RUNS_STORE[run_id]["is_verified"] = final_state.get("is_verified", False)
-        RUNS_STORE[run_id]["pr_url"] = final_state.get("pr_url")
+        RUNS_STORE[run_id]["pr_url"] = pr_url
 
         # If any steps remain queued because graph finished early (e.g. no actionable vulns), mark as skipped
         if "steps" in RUNS_STORE[run_id]:
@@ -415,7 +416,49 @@ async def handle_human_callback(request: ApprovalCallbackRequest) -> Dict[str, A
     current_state_dict["human_approved"] = request.approved
 
     if request.approved:
-        # Deliver PR
+        # Check if PR already exists (Option A) -> Merge it!
+        existing_pr = run_data.get("pr_url") or run_data.get("state", {}).get("pr_url")
+        if existing_pr:
+            pr_number = None
+            if "/pull/" in existing_pr:
+                try:
+                    pr_number = int(existing_pr.rstrip("/").split("/")[-1])
+                except Exception:
+                    pass
+            repo_url = run_data.get("repo_url", "")
+            owner = "my-org"
+            repo_name = run_data.get("repo_name", "repo")
+            match = re.search(r"github\.com[/:]([\w\-]+)/([\w\-]+)", repo_url)
+            if match:
+                owner, repo_name = match.group(1), match.group(2).replace(".git", "")
+
+            if pr_number:
+                from ..vcs.github import GitHubClient
+                gh = GitHubClient()
+                merge_res = await gh.merge_pull_request(
+                    repo_owner=owner,
+                    repo_name=repo_name,
+                    pull_number=pr_number,
+                    commit_title=f"fix(security): merge remediation PR #{pr_number}",
+                    merge_method="squash"
+                )
+                if merge_res.get("merged"):
+                    run_data["status"] = "PR_MERGED"
+                    await persist_run(run_id)
+                    return {
+                        "status": "merged",
+                        "message": f"Human approval granted. Pull Request #{pr_number} merged successfully.",
+                        "pr_url": existing_pr,
+                        "sha": merge_res.get("sha")
+                    }
+                else:
+                    return {
+                        "status": "merge_failed",
+                        "message": f"Merge failed: {merge_res.get('message')}",
+                        "pr_url": existing_pr
+                    }
+
+        # If no PR exists yet, deliver PR
         current_state = SecurityAgentState(**current_state_dict)
         delivery_res = await nodes.pr_delivery_node(current_state_dict)
         pr_url = delivery_res.get("pr_url")

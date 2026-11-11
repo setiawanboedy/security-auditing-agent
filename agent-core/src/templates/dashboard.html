@@ -639,12 +639,14 @@
                         <span :class="{
                             'bg-blue-500/10 text-blue-400 border-blue-500/20': activeRun && activeRun.status === 'RUNNING',
                             'bg-amber-500/10 text-amber-400 border-amber-500/20': activeRun && activeRun.status === 'QUEUED',
-                            'bg-emerald-500/10 text-emerald-400 border-emerald-500/20': activeRun && activeRun.status === 'COMPLETED',
+                            'bg-emerald-500/10 text-emerald-400 border-emerald-500/20': activeRun && (activeRun.status === 'COMPLETED' || activeRun.status === 'PR_CREATED'),
+                            'bg-purple-500/10 text-purple-400 border-purple-500/20': activeRun && activeRun.status === 'PR_MERGED',
+                            'bg-slate-500/10 text-slate-400 border-slate-500/20': activeRun && activeRun.status === 'PR_CLOSED',
                             'bg-red-500/10 text-red-400 border-red-500/20': activeRun && activeRun.status === 'FAILED',
                             'bg-rose-500/10 text-rose-400 border-rose-500/20': activeRun && activeRun.status === 'STOPPED'
                         }" class="text-xs font-semibold px-3 py-1 rounded-full border flex items-center gap-1.5">
                             <svg x-show="activeRun && activeRun.status === 'RUNNING'" class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
-                            <svg x-show="activeRun && activeRun.status === 'COMPLETED'" class="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                            <svg x-show="activeRun && (activeRun.status === 'COMPLETED' || activeRun.status === 'PR_CREATED' || activeRun.status === 'PR_MERGED')" class="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
                             <svg x-show="activeRun && activeRun.status === 'FAILED'" class="w-3.5 h-3.5 text-red-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                             <svg x-show="activeRun && activeRun.status === 'STOPPED'" class="w-3.5 h-3.5 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
                             <span x-text="activeRun ? activeRun.status : ''"></span>
@@ -668,21 +670,28 @@
 
                 <!-- Delivered Pull Request Banner -->
                 <div x-show="activeRun && activeRun.pr_url" x-cloak
-                     class="p-4 bg-emerald-950/40 border border-emerald-500/40 rounded-xl flex items-center justify-between">
+                     class="p-4 rounded-xl flex items-center justify-between"
+                     :class="activeRun && activeRun.status === 'PR_MERGED' ? 'bg-purple-950/40 border border-purple-500/40' : 'bg-emerald-950/40 border border-emerald-500/40'">
                     <div class="flex items-center gap-3">
-                        <div class="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                        <div class="w-9 h-9 rounded-xl flex items-center justify-center"
+                             :class="activeRun && activeRun.status === 'PR_MERGED' ? 'bg-purple-500/20 border border-purple-500/30 text-purple-400' : 'bg-emerald-500/20 border border-emerald-500/30 text-emerald-400'">
                             <!-- Git Pull Request SVG -->
                             <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/>
                             </svg>
                         </div>
                         <div>
-                            <div class="font-bold text-sm text-emerald-200">Pull Request Created & Verified</div>
-                            <div class="text-xs text-emerald-400">Sandbox tests passed under <code class="font-mono">--network none</code> isolation.</div>
+                            <div class="font-bold text-sm"
+                                 :class="activeRun && activeRun.status === 'PR_MERGED' ? 'text-purple-200' : 'text-emerald-200'"
+                                 x-text="activeRun && activeRun.status === 'PR_MERGED' ? 'Pull Request Merged into Main' : 'Pull Request Created & Verified'"></div>
+                            <div class="text-xs"
+                                 :class="activeRun && activeRun.status === 'PR_MERGED' ? 'text-purple-300' : 'text-emerald-400'"
+                                 x-text="activeRun && activeRun.status === 'PR_MERGED' ? 'Remediation successfully merged to production branch.' : 'Sandbox tests passed under --network none isolation.'"></div>
                         </div>
                     </div>
                     <a :href="activeRun ? activeRun.pr_url : '#'" target="_blank"
-                       class="bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs py-2 px-4 rounded-xl shadow transition flex items-center gap-1.5">
+                       class="font-medium text-xs py-2 px-4 rounded-xl shadow transition flex items-center gap-1.5"
+                       :class="activeRun && activeRun.status === 'PR_MERGED' ? 'bg-purple-600 hover:bg-purple-500 text-white' : 'bg-emerald-600 hover:bg-emerald-500 text-white'">
                         <span>View Pull Request on GitHub</span>
                         <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>

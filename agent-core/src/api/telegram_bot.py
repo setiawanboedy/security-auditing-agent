@@ -133,7 +133,7 @@ class TelegramBotService:
         severity: str,
         target_file: str
     ) -> Optional[Dict[str, Any]]:
-        """Send HITL approval prompt with inline keyboard."""
+        """Send HITL approval prompt with inline keyboard (Strict HITL mode)."""
         text = (
             f"[SECURITY ALERT] Security Finding Remediated & Verified\n\n"
             f"Repo: {repo_name}\n"
@@ -147,6 +147,42 @@ class TelegramBotService:
                 [
                     {"text": "[APPROVE] Open PR", "callback_data": f"APPROVE:{run_id}"},
                     {"text": "[REJECT]", "callback_data": f"REJECT:{run_id}"}
+                ]
+            ]
+        }
+        return await self.send_message(chat_id, text, reply_markup=reply_markup)
+
+    async def send_pr_merge_prompt(
+        self,
+        chat_id: str | int,
+        run_id: str,
+        repo_name: str,
+        vuln_id: str,
+        severity: str,
+        target_file: str,
+        pr_url: str,
+        pr_number: Optional[int] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Send PR notification with inline keyboard to Approve & Merge or Close PR (Option A)."""
+        pr_num_str = f"#{pr_number}" if pr_number else ""
+        text = (
+            f"[SECURITY ALERT] Pull Request {pr_num_str} Berhasil Dibuat\n\n"
+            f"Repo: {repo_name}\n"
+            f"Vulnerability: {vuln_id} ({severity})\n"
+            f"File: {target_file}\n"
+            f"Sandbox Test: [PASSED]\n"
+            f"PR URL: {pr_url}\n\n"
+            f"Pilih tindakan persetujuan:"
+        )
+        pr_callback_id = f"{run_id}:{pr_number}" if pr_number else run_id
+        reply_markup = {
+            "inline_keyboard": [
+                [
+                    {"text": "[APPROVE & MERGE]", "callback_data": f"MERGE:{pr_callback_id}"},
+                    {"text": "[TINJAU PR]", "url": pr_url}
+                ],
+                [
+                    {"text": "[CLOSE PR]", "callback_data": f"CLOSE:{pr_callback_id}"}
                 ]
             ]
         }
@@ -234,7 +270,7 @@ class TelegramBotService:
         cb_id = cb.get("id")
         data = cb.get("data", "")
         from_user = cb.get("from", {})
-        user_name = from_user.get("first_name") or from_user.get("username") or str(from_user.get("id"))
+        user_name = from_user.get("username") or from_user.get("first_name") or str(from_user.get("id"))
         chat_id = cb.get("message", {}).get("chat", {}).get("id") or self.default_chat_id
 
         logger.info(f"[TelegramBot] Received callback_query from {user_name}: data='{data}'")
@@ -251,11 +287,22 @@ class TelegramBotService:
             await self._trigger_scan_by_name(chat_id, target_repo_name)
             return
 
+        is_merge = data.upper().startswith("MERGE")
+        is_close = data.upper().startswith("CLOSE")
         is_approve = data.upper().startswith("APPROVE")
         is_reject = data.upper().startswith("REJECT")
 
         # Step 1: Immediate acknowledgment within <100ms
-        feedback_text = "Approval diterima! Sedang memproses PR..." if is_approve else "Remediasi ditolak."
+        if is_merge:
+            feedback_text = "Persetujuan diterima! Sedang me-merge Pull Request..."
+        elif is_close:
+            feedback_text = "Menutup Pull Request..."
+        elif is_approve:
+            feedback_text = "Approval diterima! Sedang memproses PR..."
+        elif is_reject:
+            feedback_text = "Remediasi ditolak."
+        else:
+            feedback_text = "Permintaan diproses."
         await self.answer_callback_query(cb_id, text=feedback_text)
 
         # Handle test runs
@@ -277,20 +324,129 @@ class TelegramBotService:
 
         run_data = RUNS_STORE[run_id]
         repo_name = run_data.get("repo_name", "repository")
+        existing_pr = run_data.get("pr_url") or run_data.get("state", {}).get("pr_url")
 
-        if is_approve:
-            # Check if PR already exists
-            existing_pr = run_data.get("pr_url") or run_data.get("state", {}).get("pr_url")
-            if run_data.get("status") == "PR_CREATED" and existing_pr:
+        # Resolve PR number and repo owner
+        pr_number = None
+        parts = data.split(":")
+        if len(parts) >= 3 and parts[2].isdigit():
+            pr_number = int(parts[2])
+        elif existing_pr and "/pull/" in existing_pr:
+            try:
+                pr_number = int(existing_pr.rstrip("/").split("/")[-1])
+            except Exception:
+                pr_number = None
+
+        owner = "my-org"
+        repo_url = run_data.get("repo_url", "")
+        match = re.search(r"github\.com[/:]([\w\-]+)/([\w\-]+)", repo_url)
+        if match:
+            owner, repo_name = match.group(1), match.group(2).replace(".git", "")
+
+        # Action Branch 1: MERGE PR (Option A) or APPROVE when PR already exists
+        if is_merge or (is_approve and existing_pr):
+            if run_data.get("status") == "PR_MERGED":
                 await self.send_message(
                     chat_id=chat_id,
                     text=(
-                        f"[INFO] Pull Request untuk {repo_name} ({run_id}) sudah dibuat sebelumnya:\n"
+                        f"[INFO] Pull Request #{pr_number or ''} untuk {repo_name} ({run_id}) sudah di-merge sebelumnya:\n"
                         f"{existing_pr}"
                     )
                 )
                 return
 
+            if not pr_number:
+                await self.send_message(
+                    chat_id=chat_id,
+                    text=f"[ERROR] Nomor Pull Request untuk {repo_name} ({run_id}) tidak ditemukan. Silakan tinjau di GitHub: {existing_pr}"
+                )
+                return
+
+            await self.send_message(
+                chat_id=chat_id,
+                text=f"[STATUS] Sedang me-merge Pull Request #{pr_number} ke branch main...\nDisetujui oleh: @{user_name}"
+            )
+
+            try:
+                from ..vcs.github import GitHubClient
+                gh = GitHubClient()
+                merge_res = await gh.merge_pull_request(
+                    repo_owner=owner,
+                    repo_name=repo_name,
+                    pull_number=pr_number,
+                    commit_title=f"fix(security): merge remediation PR #{pr_number} approved by @{user_name}",
+                    merge_method="squash"
+                )
+
+                if merge_res.get("merged"):
+                    run_data["status"] = "PR_MERGED"
+                    await persist_run(run_id)
+                    sha_short = (merge_res.get("sha") or "")[:7]
+                    await self.send_message(
+                        chat_id=chat_id,
+                        text=(
+                            f"[SUCCESS] Pull Request #{pr_number} Berhasil Di-Merge!\n\n"
+                            f"Repo: {repo_name}\n"
+                            f"Run ID: {run_id}\n"
+                            f"PR URL: {existing_pr}\n"
+                            f"Commit SHA: {sha_short}\n"
+                            f"Disetujui oleh: @{user_name}\n"
+                            f"Status: PR_MERGED"
+                        )
+                    )
+                else:
+                    err_msg = merge_res.get("message", "Unknown error")
+                    await self.send_message(
+                        chat_id=chat_id,
+                        text=f"[ERROR] Gagal me-merge Pull Request #{pr_number}: {err_msg}"
+                    )
+            except Exception as e:
+                logger.error(f"[TelegramBot] Error merging PR for {run_id}: {e}", exc_info=True)
+                await self.send_message(
+                    chat_id=chat_id,
+                    text=f"[ERROR] Terjadi kesalahan saat me-merge PR #{pr_number}: {str(e)}"
+                )
+
+        # Action Branch 2: CLOSE PR or REJECT when PR already exists
+        elif is_close or (is_reject and existing_pr):
+            if not pr_number:
+                run_data["status"] = "REJECTED"
+                await persist_run(run_id)
+                await self.send_message(
+                    chat_id=chat_id,
+                    text=f"[REJECTED] Remediasi untuk {repo_name} ({run_id}) telah ditolak oleh @{user_name}."
+                )
+                return
+
+            try:
+                from ..vcs.github import GitHubClient
+                gh = GitHubClient()
+                close_res = await gh.close_pull_request(
+                    repo_owner=owner,
+                    repo_name=repo_name,
+                    pull_number=pr_number
+                )
+                run_data["status"] = "PR_CLOSED"
+                await persist_run(run_id)
+                if close_res.get("closed"):
+                    await self.send_message(
+                        chat_id=chat_id,
+                        text=f"[CLOSED] Pull Request #{pr_number} untuk {repo_name} ({run_id}) berhasil ditutup oleh @{user_name}."
+                    )
+                else:
+                    await self.send_message(
+                        chat_id=chat_id,
+                        text=f"[NOTICE] Status Pull Request #{pr_number} ditandai ditolak: {close_res.get('message', '')}"
+                    )
+            except Exception as e:
+                logger.error(f"[TelegramBot] Error closing PR for {run_id}: {e}", exc_info=True)
+                await self.send_message(
+                    chat_id=chat_id,
+                    text=f"[ERROR] Terjadi kesalahan saat menutup PR #{pr_number}: {str(e)}"
+                )
+
+        # Action Branch 3: APPROVE when NO PR exists yet (Strict HITL mode)
+        elif is_approve:
             await self.send_message(
                 chat_id=chat_id,
                 text=f"[STATUS] Menyiapkan Git branch dan Pull Request untuk {repo_name} ({run_id})...\nDisetujui oleh: @{user_name}"
@@ -330,6 +486,7 @@ class TelegramBotService:
                     text=f"[ERROR] Gagal membuat Pull Request untuk {run_id}: {str(e)}"
                 )
 
+        # Action Branch 4: REJECT when NO PR exists yet
         elif is_reject:
             run_data["status"] = "REJECTED"
             await persist_run(run_id)

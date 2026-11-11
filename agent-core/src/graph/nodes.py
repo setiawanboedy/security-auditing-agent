@@ -441,64 +441,79 @@ class SecurityAgentNodes:
         }
 
     async def human_approval_gate(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
-        """Node 6: Dispatches approval request to n8n webhook for Telegram/Slack confirmation."""
+        """Node 6: Manages approval routing between auto-PR creation and strict HITL."""
         state = _to_dict(raw_state)
-        logger.info("[Node 6] Awaiting human approval via n8n webhook callback...")
         active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
-
-        # If n8n webhook URL is set, dispatch notification
-        n8n_raw = getattr(settings, "n8n_webhook_url", None) or os.environ.get("N8N_WEBHOOK_URL") or os.environ.get("WEBHOOK_URL") or "http://n8n:5678/webhook"
-        if n8n_raw and active_vuln:
-            n8n_clean = n8n_raw.rstrip('/')
-            if not n8n_clean.endswith('/webhook') and not n8n_clean.endswith('/webhook-test'):
-                webhook_endpoint = f"{n8n_clean}/webhook/security-bot-approval"
-            else:
-                webhook_endpoint = f"{n8n_clean}/security-bot-approval"
-
-            telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID")
-            payload = {
-                "run_id": state.get("run_id"),
-                "repo_name": state.get("repo_name"),
-                "vuln_id": active_vuln.vuln_id,
-                "severity": active_vuln.severity,
-                "target_file": active_vuln.target_file,
-                "diff": state.get("generated_diff"),
-                "is_verified": state.get("is_verified"),
-                "telegram_chat_id": telegram_chat_id
-            }
-            try:
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    await client.post(webhook_endpoint, json=payload)
-                    logger.info(f"Dispatched HITL notification to n8n webhook: {webhook_endpoint}")
-            except Exception as e:
-                logger.warning(f"Could not reach n8n approval webhook ({webhook_endpoint}): {e}")
-                if telegram_chat_id:
-                    try:
-                        from ..api.telegram_bot import telegram_service
-                        await telegram_service.send_approval_prompt(
-                            chat_id=telegram_chat_id,
-                            run_id=state.get("run_id"),
-                            repo_name=state.get("repo_name"),
-                            vuln_id=active_vuln.vuln_id,
-                            severity=active_vuln.severity,
-                            target_file=active_vuln.target_file
-                        )
-                        logger.info("Dispatched HITL notification directly via Telegram service fallback.")
-                    except Exception as te:
-                        logger.warning(f"Failed to dispatch direct Telegram fallback: {te}")
-
-        auto_approve = os.environ.get("AUTO_APPROVE", "true").lower() in ("true", "1", "yes")
         is_verified = state.get("is_verified", False)
+        mode = os.environ.get("APPROVAL_WORKFLOW_MODE", "auto_pr_approve_merge").lower()
 
-        return {
-            "human_approved": state.get("human_approved", False) or (auto_approve and is_verified)
-        }
+        if mode == "strict_hitl_open_pr":
+            logger.info("[Node 6] Strict HITL mode: Awaiting human approval before creating PR...")
+            # If n8n webhook URL is set, dispatch notification
+            n8n_raw = getattr(settings, "n8n_webhook_url", None) or os.environ.get("N8N_WEBHOOK_URL") or os.environ.get("WEBHOOK_URL") or "http://n8n:5678/webhook"
+            if n8n_raw and active_vuln:
+                n8n_clean = n8n_raw.rstrip('/')
+                if not n8n_clean.endswith('/webhook') and not n8n_clean.endswith('/webhook-test'):
+                    webhook_endpoint = f"{n8n_clean}/webhook/security-bot-approval"
+                else:
+                    webhook_endpoint = f"{n8n_clean}/security-bot-approval"
+
+                telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+                payload = {
+                    "run_id": state.get("run_id"),
+                    "repo_name": state.get("repo_name"),
+                    "vuln_id": active_vuln.vuln_id,
+                    "severity": active_vuln.severity,
+                    "target_file": active_vuln.target_file,
+                    "diff": state.get("generated_diff"),
+                    "is_verified": state.get("is_verified"),
+                    "telegram_chat_id": telegram_chat_id
+                }
+                try:
+                    async with httpx.AsyncClient(timeout=10.0) as client:
+                        await client.post(webhook_endpoint, json=payload)
+                        logger.info(f"Dispatched HITL notification to n8n webhook: {webhook_endpoint}")
+                except Exception as e:
+                    logger.warning(f"Could not reach n8n approval webhook ({webhook_endpoint}): {e}")
+                    if telegram_chat_id:
+                        try:
+                            from ..api.telegram_bot import telegram_service
+                            await telegram_service.send_approval_prompt(
+                                chat_id=telegram_chat_id,
+                                run_id=state.get("run_id"),
+                                repo_name=state.get("repo_name"),
+                                vuln_id=active_vuln.vuln_id,
+                                severity=active_vuln.severity,
+                                target_file=active_vuln.target_file
+                            )
+                            logger.info("Dispatched HITL notification directly via Telegram service fallback.")
+                        except Exception as te:
+                            logger.warning(f"Failed to dispatch direct Telegram fallback: {te}")
+
+            auto_approve = os.environ.get("AUTO_APPROVE", "false").lower() in ("true", "1", "yes")
+            return {
+                "human_approved": state.get("human_approved", False) or (auto_approve and is_verified)
+            }
+        else:
+            # Mode Option A (auto_pr_approve_merge): Automatically deliver PR first, then prompt to Approve & Merge via Telegram
+            logger.info("[Node 6] Auto-PR mode: Proceeding to PR delivery; merge approval prompt will be sent via Telegram once PR is created.")
+            return {
+                "human_approved": is_verified or state.get("human_approved", False)
+            }
 
     async def pr_delivery_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
         """Node 7: Pushes branch to GitHub/GitLab and creates Pull Request."""
         state = _to_dict(raw_state)
         active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
         step_logger = self._get_step_logger(state)
+
+        # Idempotency guard: if PR already created for this run, do not deliver again
+        existing_pr = state.get("pr_url")
+        if existing_pr:
+            logger.info(f"[Node 7] PR already delivered for {state.get('repo_name')} ({state.get('run_id')}): {existing_pr}")
+            if step_logger:
+                step_logger.complete_step("pr_delivery", f"PR already delivered: {existing_pr}")
+            return {"pr_url": existing_pr}
 
         if not active_vuln:
             if step_logger:
@@ -622,6 +637,32 @@ class SecurityAgentNodes:
                 if step_logger:
                     step_logger.log("pr_delivery", f"PR API returned notice. Direct branch compare: {pr_url}", level="WARN")
                     step_logger.complete_step("pr_delivery", f"Branch compare URL: {pr_url}")
+
+        pr_number = None
+        if pr_url and "/pull/" in pr_url:
+            try:
+                pr_number = int(pr_url.rstrip("/").split("/")[-1])
+            except Exception:
+                pr_number = None
+
+        telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+        mode = os.environ.get("APPROVAL_WORKFLOW_MODE", "auto_pr_approve_merge").lower()
+        if telegram_chat_id and pr_url and mode == "auto_pr_approve_merge":
+            try:
+                from ..api.telegram_bot import telegram_service
+                await telegram_service.send_pr_merge_prompt(
+                    chat_id=telegram_chat_id,
+                    run_id=state.get("run_id"),
+                    repo_name=repo_name,
+                    vuln_id=active_vuln.vuln_id,
+                    severity=active_vuln.severity,
+                    target_file=active_vuln.target_file,
+                    pr_url=pr_url,
+                    pr_number=pr_number
+                )
+                logger.info(f"[Node 7] Dispatched Telegram PR merge prompt for {repo_name} (#{pr_number})")
+            except Exception as te:
+                logger.warning(f"Failed to dispatch Telegram PR merge prompt: {te}")
 
         return {
             "pr_url": pr_url

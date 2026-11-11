@@ -123,3 +123,76 @@ class GitHubClient:
                 logger.error(f"Failed to create Pull Request: {e}")
                 return None
 
+    async def merge_pull_request(
+        self,
+        repo_owner: str,
+        repo_name: str,
+        pull_number: int,
+        commit_title: Optional[str] = None,
+        merge_method: str = "squash"
+    ) -> Dict[str, Any]:
+        """Merge a Pull Request via GitHub REST API."""
+        if not self.token:
+            logger.warning("GITHUB_TOKEN not configured. Cannot merge PR.")
+            return {"merged": False, "message": "GITHUB_TOKEN not configured"}
+
+        url = f"{self.base_url}/repos/{repo_owner}/{repo_name}/pulls/{pull_number}/merge"
+        payload: Dict[str, Any] = {"merge_method": merge_method}
+        if commit_title:
+            payload["commit_title"] = commit_title
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            try:
+                response = await client.put(url, json=payload, headers=self._get_headers())
+                if response.status_code == 200:
+                    data = response.json()
+                    logger.info(f"Successfully merged Pull Request #{pull_number}: {data.get('message')}")
+                    return {
+                        "merged": True,
+                        "sha": data.get("sha", ""),
+                        "message": data.get("message", "Pull Request successfully merged")
+                    }
+                else:
+                    err_msg = ""
+                    try:
+                        err_msg = response.json().get("message", response.text)
+                    except Exception:
+                        err_msg = response.text
+                    logger.warning(f"GitHub merge PR #{pull_number} returned {response.status_code}: {err_msg}")
+                    return {
+                        "merged": False,
+                        "status_code": response.status_code,
+                        "message": err_msg
+                    }
+            except Exception as e:
+                logger.error(f"Failed to merge Pull Request #{pull_number}: {e}")
+                return {"merged": False, "message": str(e)}
+
+    async def close_pull_request(
+        self,
+        repo_owner: str,
+        repo_name: str,
+        pull_number: int
+    ) -> Dict[str, Any]:
+        """Close a Pull Request without merging."""
+        if not self.token:
+            logger.warning("GITHUB_TOKEN not configured. Cannot close PR.")
+            return {"closed": False, "message": "GITHUB_TOKEN not configured"}
+
+        url = f"{self.base_url}/repos/{repo_owner}/{repo_name}/pulls/{pull_number}"
+        payload = {"state": "closed"}
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            try:
+                response = await client.patch(url, json=payload, headers=self._get_headers())
+                if response.status_code == 200:
+                    logger.info(f"Successfully closed Pull Request #{pull_number}")
+                    return {"closed": True, "message": f"Pull Request #{pull_number} successfully closed"}
+                else:
+                    logger.warning(f"GitHub close PR #{pull_number} returned {response.status_code}: {response.text}")
+                    return {"closed": False, "status_code": response.status_code, "message": response.text}
+            except Exception as e:
+                logger.error(f"Failed to close Pull Request #{pull_number}: {e}")
+                return {"closed": False, "message": str(e)}
+
+

@@ -154,3 +154,95 @@ async def test_process_message_commands(mock_runs_store):
     await bot.process_message({"text": "/help", "chat": {"id": 12345}})
     bot.send_message.assert_called_once()
     assert "[AUTONOMOUS SECURITY AUDITING BOT]" in bot.send_message.call_args[0][1]
+
+
+@pytest.mark.asyncio
+async def test_process_callback_query_merge(mock_runs_store):
+    # Setup run with existing PR
+    RUNS_STORE["run-test1234"]["pr_url"] = "https://github.com/my-org/sample-vulnerable-repo/pull/42"
+    RUNS_STORE["run-test1234"]["status"] = "PR_CREATED"
+
+    bot = TelegramBotService()
+    bot.default_chat_id = "54321"
+    bot.answer_callback_query = AsyncMock(return_value=True)
+    bot.send_message = AsyncMock(return_value={"ok": True})
+
+    with patch("src.vcs.github.GitHubClient.merge_pull_request", new_callable=AsyncMock) as mock_merge:
+        mock_merge.return_value = {"merged": True, "sha": "abcdef123456", "message": "Merged"}
+        cb = {
+            "id": "query-merge-1",
+            "data": "MERGE:run-test1234:42",
+            "from": {"first_name": "Alice", "username": "alice_lead", "id": 54321},
+            "message": {"chat": {"id": 54321}}
+        }
+        await bot.process_callback_query(cb)
+
+        bot.answer_callback_query.assert_called_once_with("query-merge-1", text="Persetujuan diterima! Sedang me-merge Pull Request...")
+        mock_merge.assert_called_once_with(
+            repo_owner="my-org",
+            repo_name="sample-vulnerable-repo",
+            pull_number=42,
+            commit_title="fix(security): merge remediation PR #42 approved by @alice_lead",
+            merge_method="squash"
+        )
+        assert RUNS_STORE["run-test1234"]["status"] == "PR_MERGED"
+        last_msg = bot.send_message.call_args_list[-1][1]["text"]
+        assert "[SUCCESS] Pull Request #42 Berhasil Di-Merge!" in last_msg
+        assert "abcdef1" in last_msg
+
+
+@pytest.mark.asyncio
+async def test_process_callback_query_close(mock_runs_store):
+    RUNS_STORE["run-test1234"]["pr_url"] = "https://github.com/my-org/sample-vulnerable-repo/pull/42"
+    RUNS_STORE["run-test1234"]["status"] = "PR_CREATED"
+
+    bot = TelegramBotService()
+    bot.default_chat_id = "54321"
+    bot.answer_callback_query = AsyncMock(return_value=True)
+    bot.send_message = AsyncMock(return_value={"ok": True})
+
+    with patch("src.vcs.github.GitHubClient.close_pull_request", new_callable=AsyncMock) as mock_close:
+        mock_close.return_value = {"closed": True, "message": "Closed"}
+        cb = {
+            "id": "query-close-1",
+            "data": "CLOSE:run-test1234:42",
+            "from": {"first_name": "Alice", "username": "alice_lead", "id": 54321},
+            "message": {"chat": {"id": 54321}}
+        }
+        await bot.process_callback_query(cb)
+
+        bot.answer_callback_query.assert_called_once_with("query-close-1", text="Menutup Pull Request...")
+        mock_close.assert_called_once_with(
+            repo_owner="my-org",
+            repo_name="sample-vulnerable-repo",
+            pull_number=42
+        )
+        assert RUNS_STORE["run-test1234"]["status"] == "PR_CLOSED"
+        last_msg = bot.send_message.call_args_list[-1][1]["text"]
+        assert "[CLOSED] Pull Request #42" in last_msg
+
+
+@pytest.mark.asyncio
+async def test_process_callback_query_approve_with_existing_pr_merges(mock_runs_store):
+    # If legacy APPROVE is clicked on a run that already has a PR, it should merge rather than duplicate delivery
+    RUNS_STORE["run-test1234"]["pr_url"] = "https://github.com/my-org/sample-vulnerable-repo/pull/42"
+    RUNS_STORE["run-test1234"]["status"] = "PR_CREATED"
+
+    bot = TelegramBotService()
+    bot.default_chat_id = "54321"
+    bot.answer_callback_query = AsyncMock(return_value=True)
+    bot.send_message = AsyncMock(return_value={"ok": True})
+
+    with patch("src.vcs.github.GitHubClient.merge_pull_request", new_callable=AsyncMock) as mock_merge:
+        mock_merge.return_value = {"merged": True, "sha": "1234567abcdef", "message": "Merged"}
+        cb = {
+            "id": "query-legacy-1",
+            "data": "APPROVE:run-test1234",
+            "from": {"first_name": "Alice", "username": "alice_lead", "id": 54321},
+            "message": {"chat": {"id": 54321}}
+        }
+        await bot.process_callback_query(cb)
+
+        mock_merge.assert_called_once()
+        assert RUNS_STORE["run-test1234"]["status"] == "PR_MERGED"
+

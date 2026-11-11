@@ -148,3 +148,4 @@ async def update_repo_last_scan(repo_name: str, status: str) -> bool:
     except Exception as e:
         logger.warning(f"Failed to update last scan for repo {repo_name}: {e}")
         return False
+
