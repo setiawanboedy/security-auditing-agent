@@ -82,21 +82,27 @@ def test_get_recent_scans():
 
 
 def test_has_valid_gemini_token_persistence(tmp_path, monkeypatch):
-    from src.api.dashboard import _has_valid_gemini_token
+    from src.api.dashboard import _has_valid_gemini_token, _AGY_PROBE_CACHE
+    import subprocess
 
-    # Case 1: Empty environment
+    _AGY_PROBE_CACHE["last_checked"] = 0.0
+
+    monkeypatch.setattr("src.api.dashboard.ensure_dbus_and_keyring", lambda: None)
     monkeypatch.setattr("src.api.dashboard._get_gemini_dirs", lambda: [tmp_path])
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    assert not _has_valid_gemini_token()
 
-    # Case 2: Marker token exists in gemini session dir
-    marker = tmp_path / "antigravity-oauth-token"
-    marker.write_text('{"authenticated": true}')
-    assert _has_valid_gemini_token()
+    # Case 1: Empty environment & CLI reports not logged in
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr("src.api.dashboard.subprocess.run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 1, stdout=b"", stderr=b"Error: Please sign in to view available models."))
+    assert not _has_valid_gemini_token(force_probe=True)
+
+    # Case 2: CLI probe reports logged in (exit code 0)
+    monkeypatch.setattr("src.api.dashboard.subprocess.run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=b"gemini-3.8-flash\n", stderr=b""))
+    assert _has_valid_gemini_token(force_probe=True)
 
     # Case 3: API key in env
-    marker.unlink()
-    assert not _has_valid_gemini_token()
+    monkeypatch.setattr("src.api.dashboard.subprocess.run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 1, stdout=b"", stderr=b"Error: Please sign in"))
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaSy_real_gemini_api_key_valid_12345")
-    assert _has_valid_gemini_token()
+    assert _has_valid_gemini_token(force_probe=True)
+
+
 

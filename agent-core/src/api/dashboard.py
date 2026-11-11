@@ -4,6 +4,7 @@ import re
 import json
 import time
 import asyncio
+import subprocess
 import logging
 from pathlib import Path
 from typing import Dict, Any, Optional, List
@@ -114,52 +115,68 @@ def ensure_dbus_and_keyring():
         logger.debug(f"gnome-keyring-daemon unlock notice: {e}")
 
 
-def _has_valid_gemini_token() -> bool:
-    """Check whether AGY CLI or Gemini has valid session credentials."""
+_AGY_PROBE_CACHE: Dict[str, Any] = {
+    "connected": False,
+    "last_checked": 0.0
+}
+
+
+def _has_valid_gemini_token(force_probe: bool = False) -> bool:
+    """Check whether AGY CLI or Gemini has valid session credentials (zero false positives)."""
+    global _AGY_PROBE_CACHE
+
     # 1. Direct API Key check if GEMINI_API_KEY is configured
     api_key = os.environ.get("GEMINI_API_KEY") or getattr(settings, "gemini_api_key", None)
     if api_key and api_key != "AIzaSy-api-key-here" and len(api_key) > 10:
         return True
 
-    gemini_dirs = _get_gemini_dirs()
-    if not gemini_dirs:
-        return False
+    now = time.time()
+    # Return cached result if probe was conducted within the last 3.0 seconds
+    if not force_probe and (now - _AGY_PROBE_CACHE["last_checked"] < 3.0):
+        return _AGY_PROBE_CACHE["connected"]
 
-    # 2. Check for explicit token or auth marker files in gemini directories
-    for gemini_dir in gemini_dirs:
-        known_files = [
-            gemini_dir / "antigravity-oauth-token",
-            gemini_dir / "jetski-standalone-oauth-token",
-            gemini_dir / "antigravity-cli" / "antigravity-oauth-token",
-            gemini_dir / "antigravity-cli" / "token_main.json",
-            gemini_dir / "antigravity" / "jetski-standalone-oauth-token"
-        ]
-        for kf in known_files:
-            if kf.exists() and kf.is_file() and kf.stat().st_size > 0:
-                return True
+    ensure_dbus_and_keyring()
 
-        for f in gemini_dir.glob("**/*token*"):
-            if f.is_file() and not f.name.endswith(".log") and not f.name.endswith(".py") and f.stat().st_size > 10:
-                return True
+    # Determine execution environment
+    env = os.environ.copy()
+    candidate_home = "/app/workspace" if os.path.exists("/app/workspace") else getattr(settings, "workspace_path", "/app/workspace")
+    env["HOME"] = candidate_home
+    env["XDG_DATA_HOME"] = "/root/.local/share"
 
-    # 3. Check for persistent gnome-keyring login keyring
-    keyring_paths = [
-        Path("/root/.local/share/keyrings/login.keyring"),
-        Path("/app/workspace/.local/share/keyrings/login.keyring"),
-        Path(getattr(settings, "workspace_path", "/app/workspace")) / ".local/share/keyrings/login.keyring"
-    ]
-    for kp in keyring_paths:
-        if kp.exists() and kp.is_file() and kp.stat().st_size > 20:
-            return True
+    cli_path = getattr(settings, "agy_cli_path", "agy")
+    is_connected = False
 
-    # 4. Check if antigravity-cli session settings and state exist
-    for gemini_dir in gemini_dirs:
-        settings_file = gemini_dir / "antigravity-cli" / "settings.json"
-        jetski_file = gemini_dir / "antigravity-cli" / "jetski_state.pbtxt"
-        if settings_file.exists() and jetski_file.exists():
-            return True
+    try:
+        # Run fast CLI probe: `agy models` validates active OAuth/token credentials without invoking LLM
+        res = subprocess.run(
+            [cli_path, "models"],
+            capture_output=True,
+            env=env,
+            timeout=2.5
+        )
+        combined = (res.stdout.decode(errors="replace") + " " + res.stderr.decode(errors="replace")).lower()
+        if res.returncode == 0 and "please sign in" not in combined and "authentication required" not in combined:
+            is_connected = True
+        else:
+            is_connected = False
+    except Exception as e:
+        logger.debug(f"AGY models probe notice: {e}")
+        is_connected = False
 
-    return False
+    _AGY_PROBE_CACHE["connected"] = is_connected
+    _AGY_PROBE_CACHE["last_checked"] = now
+
+    # If CLI confirmed user is logged out, purge any stale marker file
+    if not is_connected:
+        for gemini_dir in _get_gemini_dirs():
+            for stale_file in [gemini_dir / "antigravity-oauth-token", gemini_dir / "jetski-standalone-oauth-token"]:
+                if stale_file.exists():
+                    try:
+                        stale_file.unlink()
+                    except Exception:
+                        pass
+
+    return is_connected
 
 
 @dashboard_router.get("/api/agy/status")
@@ -357,6 +374,10 @@ async def submit_agy_auth(request: AgyAuthSubmitRequest) -> Dict[str, Any]:
         await _cleanup_active_auth_session()
 
         if is_now_valid or success_detected:
+            global _AGY_PROBE_CACHE
+            _AGY_PROBE_CACHE["connected"] = True
+            _AGY_PROBE_CACHE["last_checked"] = time.time()
+
             # Persist auth marker across all gemini directories so session survives rebuilds
             for gdir in _get_gemini_dirs():
                 try:
@@ -439,6 +460,9 @@ async def logout_agy() -> Dict[str, Any]:
                 logger.warning(f"Could not remove keyring file {kf}: {e}")
 
     logger.info(f"AGY logout: cleared {deleted} token/keyring files.")
+    global _AGY_PROBE_CACHE
+    _AGY_PROBE_CACHE["connected"] = False
+    _AGY_PROBE_CACHE["last_checked"] = time.time()
     return {
         "status": "logged_out",
         "message": "AGY Gemini session logged out successfully. Status is now Standby.",
