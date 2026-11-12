@@ -44,6 +44,7 @@ class SecurityAgentState(BaseModel):
     retry_count: int = 0
     max_retries: int = 3
     is_verified: bool = False
+    sandbox_skipped: bool = Field(default=False, description="Whether sandbox verification was bypassed due to missing test runner in offline environment")
     human_approved: bool = False
     pr_url: Optional[str] = None
     error_message: Optional[str] = None

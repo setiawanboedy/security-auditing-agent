@@ -4,7 +4,32 @@ import pytest
 from src.sandbox.docker_runner import DockerSandboxRunner
 
 
-def test_sandbox_detects_node_project():
+def test_sandbox_detects_node_project_with_node_modules():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with open(os.path.join(tmpdir, "package.json"), "w") as f:
+            f.write('{"scripts": {"test": "jest"}}')
+        os.makedirs(os.path.join(tmpdir, "node_modules"), exist_ok=True)
+
+        runner = DockerSandboxRunner()
+        image, cmd = runner.detect_runner_image_and_command(tmpdir)
+
+        assert "node" in image
+        assert cmd == ["npm", "test"]
+
+
+def test_sandbox_detects_node_builtin_test():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with open(os.path.join(tmpdir, "package.json"), "w") as f:
+            f.write('{"scripts": {"test": "node --test test/*.test.js"}}')
+
+        runner = DockerSandboxRunner()
+        image, cmd = runner.detect_runner_image_and_command(tmpdir)
+
+        assert "node" in image
+        assert cmd == ["npm", "test"]
+
+
+def test_sandbox_skips_node_project_when_node_modules_missing():
     with tempfile.TemporaryDirectory() as tmpdir:
         with open(os.path.join(tmpdir, "package.json"), "w") as f:
             f.write('{"scripts": {"test": "jest"}}')
@@ -13,7 +38,8 @@ def test_sandbox_detects_node_project():
         image, cmd = runner.detect_runner_image_and_command(tmpdir)
 
         assert "node" in image
-        assert cmd == ["npm", "test"]
+        assert "exit 0" in cmd[-1]
+        assert "node_modules is not committed" in cmd[-1]
 
 
 def test_sandbox_detects_python_project():

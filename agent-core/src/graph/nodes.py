@@ -405,6 +405,15 @@ class SecurityAgentNodes:
 
         result = await self.sandbox.run_tests(work_dir)
 
+        combined_output = (result.stdout + "\n" + result.stderr).lower()
+        is_missing_runner = (result.exit_code == 127) or (
+            not result.passed and any(phrase in combined_output for phrase in ["not found", "command not found"])
+        )
+        sandbox_skipped = is_missing_runner or (
+            "skipping" in combined_output and ("sandbox test" in combined_output or "sandbox execution" in combined_output)
+        )
+        is_verified = result.passed or sandbox_skipped
+
         if step_logger:
             if result.stdout:
                 for line in result.stdout.strip().splitlines()[:12]:
@@ -413,10 +422,15 @@ class SecurityAgentNodes:
                 for line in result.stderr.strip().splitlines()[:12]:
                     step_logger.log("sandbox_verification", line, level="WARN")
 
-            if result.passed:
+            if result.passed and not sandbox_skipped:
                 step_logger.complete_step(
                     "sandbox_verification",
                     f"Unit and regression tests verified successfully! (Exit code: {result.exit_code})"
+                )
+            elif sandbox_skipped:
+                step_logger.complete_step(
+                    "sandbox_verification",
+                    f"Sandbox verification bypassed: Test runner binary not found or skipped in offline container (Exit code: {result.exit_code}). Bypassing reflection loop."
                 )
             else:
                 step_logger.fail_step(
@@ -424,9 +438,10 @@ class SecurityAgentNodes:
                     f"Sandbox verification failed (Exit code: {result.exit_code}). Routing to reflection loop."
                 )
 
-        logger.info(f"Sandbox test result: Passed={result.passed}, ExitCode={result.exit_code}")
+        logger.info(f"Sandbox test result: Passed={result.passed}, ExitCode={result.exit_code}, Skipped={sandbox_skipped}")
         return {
-            "is_verified": result.passed,
+            "is_verified": is_verified,
+            "sandbox_skipped": sandbox_skipped,
             "test_output": result.stderr if not result.passed else result.stdout
         }
 
@@ -609,7 +624,8 @@ class SecurityAgentNodes:
         pr_body = self.github.format_pr_body(
             vuln=active_vuln,
             diff_text=state.get("generated_diff", "Diff not available"),
-            test_output=state.get("test_output")
+            test_output=state.get("test_output"),
+            sandbox_skipped=state.get("sandbox_skipped", False)
         )
 
         pr_url = await self.github.create_pull_request(

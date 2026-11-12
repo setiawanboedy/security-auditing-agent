@@ -14,6 +14,7 @@ def test_security_agent_state_initialization():
     assert state.retry_count == 0
     assert state.max_retries == 3
     assert not state.is_verified
+    assert not state.sandbox_skipped
     assert not state.human_approved
     assert len(state.detected_vulns) == 0
 

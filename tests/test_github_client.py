@@ -47,3 +47,21 @@ def test_format_pr_body_sast():
     assert "routes/users.js" in body
     assert "CRITICAL" in body
 
+
+def test_format_pr_body_sandbox_skipped():
+    client = GitHubClient(token="mock_token")
+    vuln = VulnerabilityItem(
+        vuln_id="CVE-2024-21538",
+        source=ScannerSource.TRIVY.value,
+        severity=SeverityLevel.HIGH.value,
+        target_file="package.json",
+        description="Predictable ID generator"
+    )
+
+    diff = "--- a/package.json\n+++ b/package.json"
+    body = client.format_pr_body(vuln, diff, sandbox_skipped=True)
+
+    assert "SKIPPED (OFFLINE ENVIRONMENT)" in body
+    assert "Test runner binary was not committed" in body
+
+

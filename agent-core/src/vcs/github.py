@@ -33,7 +33,8 @@ class GitHubClient:
         self,
         vuln: VulnerabilityItem,
         diff_text: str,
-        test_output: Optional[str] = None
+        test_output: Optional[str] = None,
+        sandbox_skipped: bool = False
     ) -> str:
         """Format a rich, transparent markdown PR description for security reviewers."""
         body = f"""## Autonomous Security Remediation: `{vuln.vuln_id}`
@@ -49,7 +50,14 @@ class GitHubClient:
 
         body += f"\n### Description\n{vuln.description}\n"
 
-        body += f"""
+        if sandbox_skipped:
+            body += f"""
+### Ephemeral Sandbox Verification
+- **Status**: **SKIPPED (OFFLINE ENVIRONMENT)**
+- **Note**: Test runner binary was not committed in the cloned repository. Sandbox verification was safely bypassed without network exfiltration.
+"""
+        else:
+            body += f"""
 ### Ephemeral Sandbox Verification
 - **Status**: **PASSED** (Validated in isolated container with `--network none`)
 """

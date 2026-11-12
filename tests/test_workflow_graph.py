@@ -142,4 +142,75 @@ async def test_patch_generation_remaps_lockfile_to_manifest(tmp_path):
     assert '"tar": "6.2.1"' in revised_pkg
 
 
+@pytest.mark.asyncio
+async def test_sandbox_verification_bypasses_missing_runner_exit_code_127():
+    from unittest.mock import AsyncMock
+    from src.sandbox.docker_runner import TestRunResult
+
+    nodes = SecurityAgentNodes()
+    nodes.sandbox.run_tests = AsyncMock(return_value=TestRunResult(
+        passed=False,
+        exit_code=127,
+        stdout="",
+        stderr="sh: jest: not found\n"
+    ))
+
+    state = {
+        "work_dir": "/tmp/dummy",
+        "retry_count": 0,
+        "max_retries": 3
+    }
+
+    result = await nodes.sandbox_verification_node(state)
+    assert result["is_verified"] is True
+    assert result["sandbox_skipped"] is True
+
+    # State machine routing check: must proceed to human_approval, NOT reflection_and_retry
+    agent_state = SecurityAgentState(
+        repo_url="https://github.com/org/repo.git",
+        repo_name="repo",
+        work_dir="/tmp/dummy",
+        is_verified=result["is_verified"],
+        sandbox_skipped=result["sandbox_skipped"]
+    )
+    assert route_sandbox_result(agent_state) == "human_approval"
+
+
+@pytest.mark.asyncio
+async def test_sandbox_verification_routes_genuine_failure_to_reflection():
+    from unittest.mock import AsyncMock
+    from src.sandbox.docker_runner import TestRunResult
+
+    nodes = SecurityAgentNodes()
+    nodes.sandbox.run_tests = AsyncMock(return_value=TestRunResult(
+        passed=False,
+        exit_code=1,
+        stdout="Test suite failed",
+        stderr="AssertionError: expected true to be false"
+    ))
+
+    state = {
+        "work_dir": "/tmp/dummy",
+        "retry_count": 0,
+        "max_retries": 3
+    }
+
+    result = await nodes.sandbox_verification_node(state)
+    assert result["is_verified"] is False
+    assert result["sandbox_skipped"] is False
+
+    # State machine routing check: must proceed to reflection_and_retry
+    agent_state = SecurityAgentState(
+        repo_url="https://github.com/org/repo.git",
+        repo_name="repo",
+        work_dir="/tmp/dummy",
+        is_verified=result["is_verified"],
+        sandbox_skipped=result["sandbox_skipped"],
+        retry_count=0,
+        max_retries=3
+    )
+    assert route_sandbox_result(agent_state) == "reflection_and_retry"
+
+
+
 
