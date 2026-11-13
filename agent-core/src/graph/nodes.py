@@ -783,7 +783,7 @@ class SecurityAgentNodes:
             try:
                 from ..api.telegram_bot import telegram_service
                 vuln_summary, highest_sev, files_summary = self._summarize_vuln_batch(remediated_list)
-                await telegram_service.send_pr_merge_prompt(
+                tg_res = await telegram_service.send_pr_merge_prompt(
                     chat_id=telegram_chat_id,
                     run_id=state.get("run_id"),
                     repo_name=repo_name,
@@ -793,9 +793,18 @@ class SecurityAgentNodes:
                     pr_url=pr_url,
                     pr_number=pr_number
                 )
-                logger.info(f"[Node 7] Dispatched Telegram PR merge prompt for {repo_name} (#{pr_number})")
+                if tg_res:
+                    logger.info(f"[Node 7] Dispatched Telegram PR merge prompt for {repo_name} (#{pr_number})")
+                    if step_logger:
+                        step_logger.log("pr_delivery", f"Telegram approval notification sent to chat {telegram_chat_id}.")
+                else:
+                    logger.warning(f"[Node 7] Telegram PR merge prompt returned None for {repo_name} (#{pr_number}) after retries.")
+                    if step_logger:
+                        step_logger.log("pr_delivery", "Telegram notification failed or timed out after retries.", level="WARN")
             except Exception as te:
                 logger.warning(f"Failed to dispatch Telegram PR merge prompt: {te}")
+                if step_logger:
+                    step_logger.log("pr_delivery", f"Telegram notification error: {type(te).__name__}", level="WARN")
 
         return {
             "pr_url": pr_url

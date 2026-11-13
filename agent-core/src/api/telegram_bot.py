@@ -99,29 +99,56 @@ class TelegramBotService:
         self,
         chat_id: str | int,
         text: str,
-        reply_markup: Optional[Dict[str, Any]] = None
+        reply_markup: Optional[Dict[str, Any]] = None,
+        max_attempts: int = 3
     ) -> Optional[Dict[str, Any]]:
-        """Send message to a Telegram chat."""
-        if not self.is_configured() or not self._http_client:
+        """Send message to a Telegram chat with dedicated HTTP client and exponential retry backoff."""
+        if not self.is_configured():
+            logger.warning("[TelegramBot] Cannot sendMessage: TELEGRAM_BOT_TOKEN not configured.")
             return None
-        try:
-            payload: Dict[str, Any] = {
-                "chat_id": chat_id,
-                "text": text
-            }
-            if reply_markup:
-                payload["reply_markup"] = reply_markup
-            resp = await self._http_client.post(
-                f"{self.api_base}/sendMessage",
-                json=payload,
-                timeout=10.0
-            )
-            if resp.status_code == 200:
-                return resp.json()
-            else:
-                logger.warning(f"[TelegramBot] sendMessage returned {resp.status_code}: {resp.text}")
-        except Exception as e:
-            logger.warning(f"[TelegramBot] sendMessage exception: {e}")
+
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+
+        url = f"{self.api_base}/sendMessage"
+        for attempt in range(1, max(1, max_attempts) + 1):
+            retry_delay = float(attempt)
+            try:
+                # Use dedicated client per send so long-polling getUpdates / stale sockets never block notifications
+                async with httpx.AsyncClient(timeout=20.0) as client:
+                    resp = await client.post(url, json=payload, timeout=20.0)
+
+                if resp.status_code == 200:
+                    return resp.json()
+
+                # Do not retry deterministic 4xx client errors other than rate-limiting (429)
+                if 400 <= resp.status_code < 500 and resp.status_code != 429:
+                    logger.warning(f"[TelegramBot] sendMessage client error {resp.status_code}: {resp.text}")
+                    return None
+
+                if resp.status_code == 429:
+                    try:
+                        retry_delay = float(resp.json().get("parameters", {}).get("retry_after", retry_delay))
+                    except Exception:
+                        pass
+
+                logger.warning(
+                    f"[TelegramBot] sendMessage attempt {attempt}/{max_attempts} returned "
+                    f"{resp.status_code}: {resp.text}"
+                )
+            except Exception as e:
+                logger.warning(
+                    f"[TelegramBot] sendMessage attempt {attempt}/{max_attempts} failed "
+                    f"({type(e).__name__}: {e!r})"
+                )
+
+            if attempt < max_attempts:
+                await asyncio.sleep(retry_delay)
+
         return None
 
     async def send_approval_prompt(

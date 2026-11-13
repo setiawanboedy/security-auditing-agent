@@ -246,3 +246,55 @@ async def test_process_callback_query_approve_with_existing_pr_merges(mock_runs_
         mock_merge.assert_called_once()
         assert RUNS_STORE["run-test1234"]["status"] == "PR_MERGED"
 
+
+@pytest.mark.asyncio
+async def test_send_message_retries_on_transient_timeout():
+    import httpx
+    bot = TelegramBotService()
+    bot.bot_token = "123:ABC"
+    bot.api_base = "https://api.telegram.org/bot123:ABC"
+
+    ok_resp = MagicMock()
+    ok_resp.status_code = 200
+    ok_resp.json.return_value = {"ok": True, "result": {"message_id": 101}}
+
+    mock_client = MagicMock()
+    mock_client.post = AsyncMock(side_effect=[httpx.ConnectTimeout(""), ok_resp])
+    mock_cm = MagicMock()
+    mock_cm.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_cm.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("src.api.telegram_bot.httpx.AsyncClient", return_value=mock_cm), \
+         patch("src.api.telegram_bot.asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+        res = await bot.send_message("844224286", "Test alert", max_attempts=3)
+
+    assert res == {"ok": True, "result": {"message_id": 101}}
+    assert mock_client.post.call_count == 2
+    mock_sleep.assert_called_once_with(1.0)
+
+
+@pytest.mark.asyncio
+async def test_send_message_does_not_retry_on_client_error():
+    bot = TelegramBotService()
+    bot.bot_token = "123:ABC"
+    bot.api_base = "https://api.telegram.org/bot123:ABC"
+
+    bad_resp = MagicMock()
+    bad_resp.status_code = 400
+    bad_resp.text = '{"ok":false,"description":"Bad Request: chat not found"}'
+
+    mock_client = MagicMock()
+    mock_client.post = AsyncMock(return_value=bad_resp)
+    mock_cm = MagicMock()
+    mock_cm.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_cm.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("src.api.telegram_bot.httpx.AsyncClient", return_value=mock_cm), \
+         patch("src.api.telegram_bot.asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+        res = await bot.send_message("invalid-chat", "Test alert", max_attempts=3)
+
+    assert res is None
+    assert mock_client.post.call_count == 1
+    mock_sleep.assert_not_called()
+
+
