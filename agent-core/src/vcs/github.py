@@ -1,7 +1,7 @@
 import os
 import httpx
 import logging
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 
 from ..config import settings
 from ..schemas.state import VulnerabilityItem
@@ -34,21 +34,42 @@ class GitHubClient:
         vuln: VulnerabilityItem,
         diff_text: str,
         test_output: Optional[str] = None,
-        sandbox_skipped: bool = False
+        sandbox_skipped: bool = False,
+        vulns: Optional[List[VulnerabilityItem]] = None
     ) -> str:
         """Format a rich, transparent markdown PR description for security reviewers."""
-        body = f"""## Autonomous Security Remediation: `{vuln.vuln_id}`
+        items = vulns if (vulns and len(vulns) > 1) else [vuln]
+
+        if len(items) > 1:
+            body = f"## Autonomous Security Remediation Batch ({len(items)} Issues)\n\n"
+            body += "### Remediated Vulnerabilities\n"
+            body += "| Vulnerability ID | Source | Severity | Target File | Package / Detail |\n"
+            body += "|---|---|---|---|---|\n"
+            for item in items:
+                pkg_info = (
+                    f"`{item.package_name}` ({item.installed_version} -> {item.fixed_version})"
+                    if item.package_name
+                    else (item.description[:60] + "..." if len(item.description) > 60 else item.description)
+                )
+                body += (
+                    f"| `{item.vuln_id}` | `{item.source.upper()}` | `{item.severity}` "
+                    f"| `{item.target_file}` | {pkg_info} |\n"
+                )
+            body += "\n"
+        else:
+            single = items[0]
+            body = f"""## Autonomous Security Remediation: `{single.vuln_id}`
 
 ### Vulnerability Details
-- **Vulnerability ID**: `{vuln.vuln_id}`
-- **Source**: `{vuln.source.upper()}`
-- **Severity**: `{vuln.severity}`
-- **Target File**: `{vuln.target_file}`
+- **Vulnerability ID**: `{single.vuln_id}`
+- **Source**: `{single.source.upper()}`
+- **Severity**: `{single.severity}`
+- **Target File**: `{single.target_file}`
 """
-        if vuln.package_name:
-            body += f"- **Package**: `{vuln.package_name}` ({vuln.installed_version} -> {vuln.fixed_version})\n"
+            if single.package_name:
+                body += f"- **Package**: `{single.package_name}` ({single.installed_version} -> {single.fixed_version})\n"
 
-        body += f"\n### Description\n{vuln.description}\n"
+            body += f"\n### Description\n{single.description}\n"
 
         if sandbox_skipped:
             body += f"""

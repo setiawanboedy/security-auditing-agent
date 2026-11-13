@@ -212,5 +212,81 @@ async def test_sandbox_verification_routes_genuine_failure_to_reflection():
     assert route_sandbox_result(agent_state) == "reflection_and_retry"
 
 
+@pytest.mark.asyncio
+async def test_patch_generation_bundled_stacked_patches_and_dedup(tmp_path):
+    from unittest.mock import AsyncMock
+    nodes = SecurityAgentNodes()
+
+    pkg_json = tmp_path / "package.json"
+    pkg_json.write_text('{\n  "dependencies": {\n    "tar": "6.1.11",\n    "nanoid": "3.3.7"\n  }\n}\n')
+
+    app_js = tmp_path / "app.js"
+    app_js.write_text('const html = userInput;\nrender(html);\n')
+
+    async def fake_patch(file_path, file_content, vuln_id, vuln_description, fixed_version=None, test_failure_stderr=None):
+        if vuln_id == "CVE-2026-0001":
+            return f"```json\n{file_content.replace('6.1.11', '6.2.1')}\n```"
+        if vuln_id == "CVE-2026-0002":
+            return f"```json\n{file_content.replace('3.3.7', '3.3.8')}\n```"
+        if vuln_id == "semgrep.xss":
+            return "```javascript\nconst html = sanitize(userInput);\nrender(html);\n```"
+        return file_content
+
+    nodes.llm.generate_code_patch = AsyncMock(side_effect=fake_patch)
+
+    vulns = [
+        {"vuln_id": "CVE-2026-0001", "source": "trivy", "severity": "HIGH", "target_file": "yarn.lock", "package_name": "tar", "description": "tar issue"},
+        # Duplicate finding of CVE-2026-0001 -> should be deduplicated
+        {"vuln_id": "CVE-2026-0001", "source": "trivy", "severity": "HIGH", "target_file": "yarn.lock", "package_name": "tar", "description": "tar issue"},
+        {"vuln_id": "CVE-2026-0002", "source": "trivy", "severity": "HIGH", "target_file": "package.json", "package_name": "nanoid", "description": "nanoid issue"},
+        {"vuln_id": "semgrep.xss", "source": "semgrep", "severity": "CRITICAL", "target_file": "app.js", "description": "xss issue"},
+    ]
+
+    result = await nodes.patch_generation_node({
+        "work_dir": str(tmp_path),
+        "detected_vulns": vulns,
+        "active_vuln": vulns[0]
+    })
+
+    assert result.get("error_message") is None
+    assert nodes.llm.generate_code_patch.call_count == 3
+    assert len(result["remediated_vulns"]) == 3
+
+    final_pkg = pkg_json.read_text()
+    assert '"tar": "6.2.1"' in final_pkg
+    assert '"nanoid": "3.3.8"' in final_pkg
+    assert "sanitize(userInput)" in app_js.read_text()
+    assert "a/package.json" in result["generated_diff"]
+    assert "a/app.js" in result["generated_diff"]
+
+
+@pytest.mark.asyncio
+async def test_pr_delivery_bundled_branch_and_title(tmp_path):
+    from unittest.mock import AsyncMock
+    nodes = SecurityAgentNodes()
+    nodes.github.create_pull_request = AsyncMock(return_value="https://github.com/org/repo/pull/99")
+
+    v1 = VulnerabilityItem(vuln_id="CVE-2026-0001", source="trivy", severity="HIGH", target_file="package.json", description="d1")
+    v2 = VulnerabilityItem(vuln_id="CVE-2026-0002", source="semgrep", severity="CRITICAL", target_file="app.js", description="d2")
+
+    res = await nodes.pr_delivery_node({
+        "run_id": "run-abc123",
+        "repo_url": "https://github.com/org/repo.git",
+        "repo_name": "repo",
+        "target_branch": "main",
+        "work_dir": str(tmp_path),
+        "active_vuln": v1,
+        "remediated_vulns": [v1, v2],
+        "generated_diff": "--- a/app.js\n+++ b/app.js"
+    })
+
+    assert res["pr_url"] == "https://github.com/org/repo/pull/99"
+    call_kwargs = nodes.github.create_pull_request.call_args.kwargs
+    assert call_kwargs["head_branch"] == "fix/security-batch-run-abc123"
+    assert "2 vulnerabilities" in call_kwargs["title"]
+    assert "Autonomous Security Remediation Batch (2 Issues)" in call_kwargs["body"]
+
+
+
 
 

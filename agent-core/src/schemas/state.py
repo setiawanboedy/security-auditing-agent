@@ -39,6 +39,7 @@ class SecurityAgentState(BaseModel):
     work_dir: str
     detected_vulns: List[VulnerabilityItem] = Field(default_factory=list)
     active_vuln: Optional[VulnerabilityItem] = None
+    remediated_vulns: List[VulnerabilityItem] = Field(default_factory=list)
     generated_diff: Optional[str] = None
     test_output: Optional[str] = None
     retry_count: int = 0

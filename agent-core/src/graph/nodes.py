@@ -273,22 +273,19 @@ class SecurityAgentNodes:
             "active_vuln": active_vuln
         }
 
-    async def patch_generation_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
-        """Node 3: Generates targeted code patch using Deep Tier LLM."""
-        state = _to_dict(raw_state)
-        active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
-        step_logger = self._get_step_logger(state)
+    @staticmethod
+    def _highest_severity(vulns: List[VulnerabilityItem]) -> str:
+        """Return highest severity label present across a batch of vulnerabilities."""
+        rank = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "UNKNOWN": 0}
+        if not vulns:
+            return "UNKNOWN"
+        return max(vulns, key=lambda v: rank.get((v.severity or "").upper(), 0)).severity
 
-        if not active_vuln:
-            if step_logger:
-                step_logger.fail_step("patch_generation", "No active vulnerability to remediate.")
-            return {"error_message": "No active vulnerability to remediate."}
-
-        work_dir = state["work_dir"]
-
-        # Remap machine-generated lockfiles to editable project manifests (e.g. yarn.lock -> package.json)
-        target_file_name = Path(active_vuln.target_file).name
-        target_rel_dir = Path(active_vuln.target_file).parent
+    @staticmethod
+    def _resolve_target_file(work_dir: str, vuln: VulnerabilityItem) -> str:
+        """Remap machine-generated lockfiles to editable project manifests when present."""
+        target_file_name = Path(vuln.target_file).name
+        target_rel_dir = Path(vuln.target_file).parent
         lockfile_map = {
             "yarn.lock": "package.json",
             "package-lock.json": "package.json",
@@ -301,44 +298,20 @@ class SecurityAgentNodes:
             manifest_name = lockfile_map[target_file_name]
             manifest_candidate = target_rel_dir / manifest_name
             if (Path(work_dir) / manifest_candidate).exists():
-                logger.info(f"Remapping lockfile target {active_vuln.target_file} to manifest {manifest_candidate}")
-                active_vuln.target_file = str(manifest_candidate).replace("\\", "/")
+                logger.info(f"Remapping lockfile target {vuln.target_file} to manifest {manifest_candidate}")
+                vuln.target_file = str(manifest_candidate).replace("\\", "/")
             elif (Path(work_dir) / manifest_name).exists():
-                logger.info(f"Remapping lockfile target {active_vuln.target_file} to root manifest {manifest_name}")
-                active_vuln.target_file = manifest_name
+                logger.info(f"Remapping lockfile target {vuln.target_file} to root manifest {manifest_name}")
+                vuln.target_file = manifest_name
+        return vuln.target_file
 
-        target_path = Path(work_dir) / active_vuln.target_file
-
-        if not target_path.exists():
-            err = f"Target file does not exist: {target_path}"
-            if step_logger:
-                step_logger.fail_step("patch_generation", err)
-            return {"error_message": err}
-
-        if step_logger:
-            step_logger.start_step(
-                "patch_generation",
-                f"Generating patch for {active_vuln.vuln_id} in {active_vuln.target_file} via {settings.llm_provider}..."
-            )
-            if state.get("retry_count", 0) > 0:
-                step_logger.log("patch_generation", f"Reflection loop attempt #{state.get('retry_count')}: Incorporating sandbox stderr...", level="WARN")
-
-        with open(target_path, "r", encoding="utf-8", errors="ignore") as f:
-            original_content = f.read()
-
-        logger.info(f"[Node 3] Generating patch for {active_vuln.vuln_id} in {active_vuln.target_file}")
-        test_stderr = state.get("test_output") if state.get("retry_count", 0) > 0 else None
-
-        revised_raw = await self.llm.generate_code_patch(
-            file_path=active_vuln.target_file,
-            file_content=original_content,
-            vuln_id=active_vuln.vuln_id,
-            vuln_description=active_vuln.description,
-            fixed_version=active_vuln.fixed_version,
-            test_failure_stderr=test_stderr
-        )
-
-        # Extract code inside markdown blocks if present (choose the complete file block)
+    @staticmethod
+    def _extract_and_validate_patch(
+        revised_raw: str,
+        original_content: str,
+        vuln: VulnerabilityItem
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Extract code block from LLM output and run sanity checks against destructive edits."""
         code_blocks = re.findall(r"```(?:\w+)?\n([\s\S]*?)\n```", revised_raw)
         if code_blocks:
             revised_content = max(code_blocks, key=lambda b: len(b.strip().splitlines()))
@@ -348,44 +321,153 @@ class SecurityAgentNodes:
         orig_lines = original_content.splitlines()
         rev_lines = revised_content.splitlines()
 
-        # Sanity check: prevent destructive mutations that wipe out target files
         if len(orig_lines) > 2 and len(rev_lines) == 0:
-            err = f"Synthesized patch resulted in an empty file for {active_vuln.target_file}. Aborting unsafe mutation."
-            logger.error(f"[Node 3] {err}")
+            return None, f"Synthesized patch resulted in an empty file for {vuln.target_file}. Aborting unsafe mutation."
+
+        if len(orig_lines) > 8 and len(rev_lines) < 3 and "delete" not in vuln.vuln_id.lower():
+            return None, f"Synthesized patch discarded almost all lines ({len(rev_lines)} vs {len(orig_lines)}) for {vuln.target_file}. Aborting."
+
+        return revised_content, None
+
+    async def patch_generation_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
+        """Node 3: Generates targeted code patches for all actionable vulnerabilities (bundled remediation)."""
+        state = _to_dict(raw_state)
+        active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
+        step_logger = self._get_step_logger(state)
+        work_dir = state["work_dir"]
+
+        # Build deduplicated candidate list from detected_vulns, falling back to active_vuln
+        raw_list = state.get("detected_vulns") or []
+        candidates_raw = [_normalize_vuln(v) for v in raw_list if v is not None]
+        if not candidates_raw and active_vuln:
+            candidates_raw = [active_vuln]
+
+        if not candidates_raw:
             if step_logger:
-                step_logger.fail_step("patch_generation", err)
-            return {"error_message": err}
+                step_logger.fail_step("patch_generation", "No active vulnerability to remediate.")
+            return {"error_message": "No active vulnerability to remediate."}
 
-        if len(orig_lines) > 8 and len(rev_lines) < 3 and "delete" not in active_vuln.vuln_id.lower():
-            err = f"Synthesized patch discarded almost all lines ({len(rev_lines)} vs {len(orig_lines)}) for {active_vuln.target_file}. Aborting."
-            logger.error(f"[Node 3] {err}")
-            if step_logger:
-                step_logger.fail_step("patch_generation", err)
-            return {"error_message": err}
+        # Deduplicate identical findings and cap batch size for operational safety
+        seen_keys = set()
+        candidates: List[VulnerabilityItem] = []
+        for item in candidates_raw:
+            self._resolve_target_file(work_dir, item)
+            dedup_key = (item.vuln_id, item.target_file, item.package_name or "")
+            if dedup_key not in seen_keys:
+                seen_keys.add(dedup_key)
+                candidates.append(item)
 
-        # Compute diff
-        diff_lines = list(difflib.unified_diff(
-            original_content.splitlines(keepends=True),
-            revised_content.splitlines(keepends=True),
-            fromfile=f"a/{active_vuln.target_file}",
-            tofile=f"b/{active_vuln.target_file}"
-        ))
-        diff_text = "".join(diff_lines)
+        max_batch = getattr(settings, "max_bundled_vulns", 10)
+        if len(candidates) > max_batch:
+            logger.info(f"[Node 3] Capping bundled remediation batch from {len(candidates)} to {max_batch} items.")
+            candidates = candidates[:max_batch]
 
-        # Write revised content to file
-        with open(target_path, "w", encoding="utf-8") as f:
-            f.write(revised_content)
+        # On reflection retries, reset working tree first if git repo exists so broken partial edits do not stack
+        retry_count = state.get("retry_count", 0)
+        if retry_count > 0 and (Path(work_dir) / ".git").exists():
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "git", "checkout", "--", ".",
+                    cwd=work_dir,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE
+                )
+                await proc.communicate()
+            except Exception as e:
+                logger.warning(f"Failed to clean working tree before reflection retry: {e}")
 
         if step_logger:
-            step_logger.log("patch_generation", f"Synthesized patch with minimal AST mutation ({len(diff_lines)} diff lines):")
-            for line in diff_text.splitlines()[:15]:
+            batch_desc = (
+                f"Generating bundled patches for {len(candidates)} actionable item(s) via {settings.llm_provider}..."
+                if len(candidates) > 1
+                else f"Generating patch for {candidates[0].vuln_id} in {candidates[0].target_file} via {settings.llm_provider}..."
+            )
+            step_logger.start_step("patch_generation", batch_desc)
+            if retry_count > 0:
+                step_logger.log("patch_generation", f"Reflection loop attempt #{retry_count}: Incorporating sandbox stderr...", level="WARN")
+
+        test_stderr = state.get("test_output") if retry_count > 0 else None
+        initial_contents: Dict[str, str] = {}
+        remediated: List[VulnerabilityItem] = []
+        last_error: Optional[str] = None
+
+        for idx, vuln in enumerate(candidates, start=1):
+            rel_path = vuln.target_file
+            target_path = Path(work_dir) / rel_path
+            if not target_path.exists():
+                last_error = f"Target file does not exist: {target_path}"
+                logger.warning(f"[Node 3] Skipping {vuln.vuln_id}: {last_error}")
+                if step_logger:
+                    step_logger.log("patch_generation", f"[{idx}/{len(candidates)}] Skipped {vuln.vuln_id}: {last_error}", level="WARN")
+                continue
+
+            # Always read latest disk content so multiple fixes to the same manifest/file stack cleanly
+            with open(target_path, "r", encoding="utf-8", errors="ignore") as f:
+                current_content = f.read()
+
+            if rel_path not in initial_contents:
+                initial_contents[rel_path] = current_content
+
+            logger.info(f"[Node 3] [{idx}/{len(candidates)}] Generating patch for {vuln.vuln_id} in {rel_path}")
+            if step_logger and len(candidates) > 1:
+                step_logger.log("patch_generation", f"[{idx}/{len(candidates)}] Remediating {vuln.vuln_id} in {rel_path}...")
+
+            revised_raw = await self.llm.generate_code_patch(
+                file_path=rel_path,
+                file_content=current_content,
+                vuln_id=vuln.vuln_id,
+                vuln_description=vuln.description,
+                fixed_version=vuln.fixed_version,
+                test_failure_stderr=test_stderr
+            )
+
+            revised_content, patch_err = self._extract_and_validate_patch(revised_raw, current_content, vuln)
+            if patch_err or revised_content is None:
+                last_error = patch_err or f"Invalid patch output for {vuln.vuln_id}"
+                logger.error(f"[Node 3] {last_error}")
+                if step_logger:
+                    step_logger.log("patch_generation", f"[{idx}/{len(candidates)}] {last_error}", level="WARN")
+                continue
+
+            with open(target_path, "w", encoding="utf-8") as f:
+                f.write(revised_content)
+            remediated.append(vuln)
+
+        if not remediated:
+            err = last_error or "Failed to generate any valid patches."
+            if step_logger:
+                step_logger.fail_step("patch_generation", err)
+            return {"error_message": err, "remediated_vulns": []}
+
+        # Compute cumulative unified diff across all touched files
+        combined_diffs: List[str] = []
+        for rel_path, orig_text in initial_contents.items():
+            final_text = (Path(work_dir) / rel_path).read_text(encoding="utf-8", errors="ignore")
+            file_diff = "".join(difflib.unified_diff(
+                orig_text.splitlines(keepends=True),
+                final_text.splitlines(keepends=True),
+                fromfile=f"a/{rel_path}",
+                tofile=f"b/{rel_path}"
+            ))
+            if file_diff:
+                combined_diffs.append(file_diff)
+
+        diff_text = "\n".join(combined_diffs)
+        diff_lines = diff_text.splitlines()
+
+        if step_logger:
+            step_logger.log("patch_generation", f"Synthesized bundled patch ({len(remediated)}/{len(candidates)} items, {len(diff_lines)} diff lines):")
+            for line in diff_lines[:15]:
                 step_logger.log("patch_generation", line)
-            if len(diff_text.splitlines()) > 15:
-                step_logger.log("patch_generation", f"... ({len(diff_text.splitlines()) - 15} more diff lines)")
-            step_logger.complete_step("patch_generation", f"Patch written to {active_vuln.target_file}")
+            if len(diff_lines) > 15:
+                step_logger.log("patch_generation", f"... ({len(diff_lines) - 15} more diff lines)")
+            touched_summary = ", ".join(sorted({v.target_file for v in remediated}))
+            step_logger.complete_step("patch_generation", f"Patches written to {touched_summary}")
 
         return {
             "generated_diff": diff_text,
+            "remediated_vulns": remediated,
+            "active_vuln": remediated[0],
             "error_message": None
         }
 
@@ -455,10 +537,27 @@ class SecurityAgentNodes:
             "retry_count": retry_count
         }
 
+    @classmethod
+    def _summarize_vuln_batch(cls, vulns: List[VulnerabilityItem]) -> tuple[str, str, str]:
+        """Return concise (vuln_summary, highest_severity, target_files_summary) for notifications."""
+        primary = vulns[0]
+        if len(vulns) > 1:
+            vuln_summary = f"{len(vulns)} issues ({primary.vuln_id} + {len(vulns) - 1} more)"
+        else:
+            vuln_summary = primary.vuln_id
+        highest_sev = cls._highest_severity(vulns)
+        files_summary = ", ".join(sorted({v.target_file for v in vulns}))
+        return vuln_summary, highest_sev, files_summary
+
     async def human_approval_gate(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
         """Node 6: Manages approval routing between auto-PR creation and strict HITL."""
         state = _to_dict(raw_state)
         active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
+        remediated_raw = state.get("remediated_vulns") or []
+        remediated_list: List[VulnerabilityItem] = [_normalize_vuln(v) for v in remediated_raw if v is not None]
+        if not remediated_list and active_vuln:
+            remediated_list = [active_vuln]
+
         is_verified = state.get("is_verified", False)
         mode = os.environ.get("APPROVAL_WORKFLOW_MODE", "auto_pr_approve_merge").lower()
 
@@ -466,20 +565,21 @@ class SecurityAgentNodes:
             logger.info("[Node 6] Strict HITL mode: Awaiting human approval before creating PR...")
             # If n8n webhook URL is set, dispatch notification
             n8n_raw = getattr(settings, "n8n_webhook_url", None) or os.environ.get("N8N_WEBHOOK_URL") or os.environ.get("WEBHOOK_URL") or "http://n8n:5678/webhook"
-            if n8n_raw and active_vuln:
+            if n8n_raw and remediated_list:
                 n8n_clean = n8n_raw.rstrip('/')
                 if not n8n_clean.endswith('/webhook') and not n8n_clean.endswith('/webhook-test'):
                     webhook_endpoint = f"{n8n_clean}/webhook/security-bot-approval"
                 else:
                     webhook_endpoint = f"{n8n_clean}/security-bot-approval"
 
+                vuln_summary, highest_sev, files_summary = self._summarize_vuln_batch(remediated_list)
                 telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID")
                 payload = {
                     "run_id": state.get("run_id"),
                     "repo_name": state.get("repo_name"),
-                    "vuln_id": active_vuln.vuln_id,
-                    "severity": active_vuln.severity,
-                    "target_file": active_vuln.target_file,
+                    "vuln_id": vuln_summary,
+                    "severity": highest_sev,
+                    "target_file": files_summary,
                     "diff": state.get("generated_diff"),
                     "is_verified": state.get("is_verified"),
                     "telegram_chat_id": telegram_chat_id
@@ -497,9 +597,9 @@ class SecurityAgentNodes:
                                 chat_id=telegram_chat_id,
                                 run_id=state.get("run_id"),
                                 repo_name=state.get("repo_name"),
-                                vuln_id=active_vuln.vuln_id,
-                                severity=active_vuln.severity,
-                                target_file=active_vuln.target_file
+                                vuln_id=vuln_summary,
+                                severity=highest_sev,
+                                target_file=files_summary
                             )
                             logger.info("Dispatched HITL notification directly via Telegram service fallback.")
                         except Exception as te:
@@ -517,9 +617,14 @@ class SecurityAgentNodes:
             }
 
     async def pr_delivery_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
-        """Node 7: Pushes branch to GitHub/GitLab and creates Pull Request."""
+        """Node 7: Pushes branch to GitHub/GitLab and creates Pull Request (supports single & bundled remediations)."""
         state = _to_dict(raw_state)
         active_vuln: Optional[VulnerabilityItem] = _normalize_vuln(state.get("active_vuln"))
+        remediated_raw = state.get("remediated_vulns") or []
+        remediated_list: List[VulnerabilityItem] = [_normalize_vuln(v) for v in remediated_raw if v is not None]
+        if not remediated_list and active_vuln:
+            remediated_list = [active_vuln]
+
         step_logger = self._get_step_logger(state)
 
         # Idempotency guard: if PR already created for this run, do not deliver again
@@ -530,24 +635,35 @@ class SecurityAgentNodes:
                 step_logger.complete_step("pr_delivery", f"PR already delivered: {existing_pr}")
             return {"pr_url": existing_pr}
 
-        if not active_vuln:
+        if not remediated_list:
             if step_logger:
                 step_logger.fail_step("pr_delivery", "No active vulnerability to deliver PR for.")
             return {"error_message": "No active vulnerability to deliver PR for."}
 
+        primary_vuln = remediated_list[0]
+        is_batch = len(remediated_list) > 1
         repo_name = state["repo_name"]
         repo_url = state["repo_url"]
         work_dir = state["work_dir"]
-        clean_id = re.sub(r"[^a-zA-Z0-9_\-]", "-", active_vuln.vuln_id.lower())
-        branch_name = f"fix/{clean_id}"
+
+        if is_batch:
+            run_tag = re.sub(r"[^a-zA-Z0-9_\-]", "-", str(state.get("run_id") or "batch").lower())
+            branch_name = f"fix/security-batch-{run_tag}"
+            commit_msg = f"fix(security): resolve {len(remediated_list)} vulnerabilities in {repo_name}"
+            pr_title = f"fix(security): resolve {len(remediated_list)} vulnerabilities"
+        else:
+            clean_id = re.sub(r"[^a-zA-Z0-9_\-]", "-", primary_vuln.vuln_id.lower())
+            branch_name = f"fix/{clean_id}"
+            commit_msg = f"fix(security): resolve {primary_vuln.vuln_id} in {primary_vuln.target_file}"
+            pr_title = f"fix(security): resolve {primary_vuln.vuln_id}"
 
         if step_logger:
             step_logger.start_step(
                 "pr_delivery",
-                f"Preparing Git branch '{branch_name}' and creating Pull Request on {repo_name}..."
+                f"Preparing Git branch '{branch_name}' and creating Pull Request on {repo_name} ({len(remediated_list)} issue(s))..."
             )
 
-        logger.info(f"[Node 7] Delivery: Creating PR for branch {branch_name} on {repo_name}")
+        logger.info(f"[Node 7] Delivery: Creating PR for branch {branch_name} on {repo_name} ({len(remediated_list)} issue(s))")
 
         # Helper to execute git command safely and synchronously
         async def run_git_cmd(args: List[str], error_prefix: str) -> bool:
@@ -592,7 +708,6 @@ class SecurityAgentNodes:
         # Stage all changes
         await run_git_cmd(["git", "add", "-A"], "Git add")
         # Commit
-        commit_msg = f"fix(security): resolve {active_vuln.vuln_id} in {active_vuln.target_file}"
         committed = await run_git_cmd(["git", "commit", "-m", commit_msg], "Git commit")
         if step_logger:
             if committed:
@@ -622,10 +737,11 @@ class SecurityAgentNodes:
                     step_logger.log("pr_delivery", "Git push failed. Verify GITHUB_TOKEN write permissions.", level="WARN")
 
         pr_body = self.github.format_pr_body(
-            vuln=active_vuln,
+            vuln=primary_vuln,
             diff_text=state.get("generated_diff", "Diff not available"),
             test_output=state.get("test_output"),
-            sandbox_skipped=state.get("sandbox_skipped", False)
+            sandbox_skipped=state.get("sandbox_skipped", False),
+            vulns=remediated_list
         )
 
         pr_url = await self.github.create_pull_request(
@@ -633,7 +749,7 @@ class SecurityAgentNodes:
             repo_name=repo_name,
             head_branch=branch_name,
             base_branch=state.get("target_branch", "main"),
-            title=f"fix(security): resolve {active_vuln.vuln_id}",
+            title=pr_title,
             body=pr_body
         )
 
@@ -666,13 +782,14 @@ class SecurityAgentNodes:
         if telegram_chat_id and pr_url and mode == "auto_pr_approve_merge":
             try:
                 from ..api.telegram_bot import telegram_service
+                vuln_summary, highest_sev, files_summary = self._summarize_vuln_batch(remediated_list)
                 await telegram_service.send_pr_merge_prompt(
                     chat_id=telegram_chat_id,
                     run_id=state.get("run_id"),
                     repo_name=repo_name,
-                    vuln_id=active_vuln.vuln_id,
-                    severity=active_vuln.severity,
-                    target_file=active_vuln.target_file,
+                    vuln_id=vuln_summary,
+                    severity=highest_sev,
+                    target_file=files_summary,
                     pr_url=pr_url,
                     pr_number=pr_number
                 )

@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     sandbox_memory_limit: str = Field(default="1024m")
     sandbox_cpu_limit: float = Field(default=1.5)
     max_repair_retries: int = Field(default=3)
+    max_bundled_vulns: int = Field(default=10)
 
 
 settings = Settings()

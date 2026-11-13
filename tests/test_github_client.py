@@ -65,3 +65,32 @@ def test_format_pr_body_sandbox_skipped():
     assert "Test runner binary was not committed" in body
 
 
+def test_format_pr_body_bundled_vulns():
+    client = GitHubClient(token="mock_token")
+    v1 = VulnerabilityItem(
+        vuln_id="CVE-2026-1001",
+        source=ScannerSource.TRIVY.value,
+        severity=SeverityLevel.HIGH.value,
+        target_file="package.json",
+        description="Prototype pollution",
+        package_name="lodash",
+        installed_version="4.17.20",
+        fixed_version="4.17.21"
+    )
+    v2 = VulnerabilityItem(
+        vuln_id="semgrep.xss-dangerouslysetinnerhtml",
+        source=ScannerSource.SEMGREP.value,
+        severity=SeverityLevel.CRITICAL.value,
+        target_file="pages/index.tsx",
+        description="Unsanitized HTML rendering"
+    )
+
+    body = client.format_pr_body(v1, "--- diff ---", vulns=[v1, v2])
+
+    assert "Autonomous Security Remediation Batch (2 Issues)" in body
+    assert "| `CVE-2026-1001`" in body
+    assert "| `semgrep.xss-dangerouslysetinnerhtml`" in body
+    assert "`lodash` (4.17.20 -> 4.17.21)" in body
+
+
+

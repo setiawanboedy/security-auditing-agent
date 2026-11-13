@@ -17,6 +17,7 @@ def test_security_agent_state_initialization():
     assert not state.sandbox_skipped
     assert not state.human_approved
     assert len(state.detected_vulns) == 0
+    assert len(state.remediated_vulns) == 0
 
 
 def test_security_agent_state_workflow_progression():
