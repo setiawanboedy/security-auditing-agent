@@ -1,8 +1,14 @@
 import asyncio
+import json
 import logging
 import os
+import shutil
+import tempfile
+import uuid
+from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional
+
 from ..config import settings
 
 logger = logging.getLogger(__name__)
@@ -14,158 +20,421 @@ class TestRunResult(NamedTuple):
     exit_code: int
     stdout: str
     stderr: str
+    stage_failed: Optional[str] = None
+    verification_mode: str = "test"
+
+
+@dataclass
+class SandboxExecutionPlan:
+    ecosystem: str
+    verify_image: str
+    verify_command: List[str]
+    install_image: Optional[str] = None
+    install_command: Optional[List[str]] = None
+    verification_mode: str = "test"
+    fallback_verify_command: Optional[List[str]] = None
+    needs_staging: bool = True
 
 
 class DockerSandboxRunner:
-    """Executes target repository unit tests inside an isolated ephemeral Docker container."""
+    """Executes dependency provisioning and unit tests inside isolated ephemeral Docker containers."""
 
     def __init__(
         self,
-        memory_limit: str = "1024m",
-        cpu_limit: float = 1.5,
+        memory_limit: Optional[str] = None,
+        cpu_limit: Optional[float] = None,
         pids_limit: int = 100,
-        timeout_seconds: int = 120
+        timeout_seconds: int = 120,
+        enable_two_stage_install: Optional[bool] = None,
+        install_timeout_seconds: Optional[int] = None,
+        install_memory_limit: Optional[str] = None,
+        ignore_install_scripts: Optional[bool] = None,
+        allow_build_fallback: Optional[bool] = None,
+        staging_base_dir: Optional[str] = None,
     ):
-        self.memory_limit = memory_limit
-        self.cpu_limit = cpu_limit
+        self.memory_limit = memory_limit or settings.sandbox_memory_limit
+        self.cpu_limit = cpu_limit if cpu_limit is not None else settings.sandbox_cpu_limit
         self.pids_limit = pids_limit
         self.timeout_seconds = timeout_seconds
+        self.enable_two_stage_install = (
+            settings.sandbox_enable_two_stage_install
+            if enable_two_stage_install is None
+            else enable_two_stage_install
+        )
+        self.install_timeout_seconds = (
+            settings.sandbox_install_timeout_seconds
+            if install_timeout_seconds is None
+            else install_timeout_seconds
+        )
+        self.install_memory_limit = install_memory_limit or settings.sandbox_install_memory_limit
+        self.ignore_install_scripts = (
+            settings.sandbox_ignore_install_scripts
+            if ignore_install_scripts is None
+            else ignore_install_scripts
+        )
+        self.allow_build_fallback = (
+            settings.sandbox_allow_build_fallback
+            if allow_build_fallback is None
+            else allow_build_fallback
+        )
+        self.staging_base_dir = staging_base_dir
 
-    def detect_runner_image_and_command(self, repo_dir: str) -> tuple[str, list[str]]:
-        """Detect the appropriate Docker image and test command for the project."""
+    def _node_install_command(self) -> List[str]:
+        cmd = ["npm", "install", "--package-lock=false", "--no-audit", "--no-fund"]
+        if self.ignore_install_scripts:
+            cmd.append("--ignore-scripts")
+        return cmd
+
+    def _composer_install_command(self) -> List[str]:
+        cmd = ["composer", "update", "--no-interaction", "--no-progress"]
+        if self.ignore_install_scripts:
+            cmd.extend(["--no-scripts", "--no-plugins"])
+        return cmd
+
+    def detect_sandbox_plan(
+        self,
+        repo_dir: str,
+        allow_two_stage: Optional[bool] = None,
+    ) -> SandboxExecutionPlan:
+        """Build a two-stage (Stage 1 install + Stage 2 offline verify) execution plan."""
         p = Path(repo_dir)
+        two_stage = self.enable_two_stage_install if allow_two_stage is None else allow_two_stage
 
-        # Check Node.js / npm projects only if a real test script is declared
+        # 1. Node.js / npm inspection
         pkg_json = p / "package.json"
         if pkg_json.exists():
             try:
-                import json
                 pkg_data = json.loads(pkg_json.read_text(encoding="utf-8"))
-                test_script = pkg_data.get("scripts", {}).get("test", "")
-                if test_script and "no test specified" not in test_script.lower():
+                scripts = pkg_data.get("scripts", {}) or {}
+                test_script = str(scripts.get("test") or "").strip()
+                has_real_test = bool(test_script) and ("no test specified" not in test_script.lower())
+                has_node_modules = (p / "node_modules").is_dir()
+
+                if has_real_test:
                     test_lower = test_script.lower()
-                    # Check if test uses node built-in runner or if node_modules exists
                     is_builtin_node = "node --test" in test_lower or (
-                        test_lower.startswith("node ") and not any(r in test_lower for r in ["jest", "mocha", "vitest", "ts-node", "ava"])
+                        test_lower.startswith("node ")
+                        and not any(r in test_lower for r in ["jest", "mocha", "vitest", "ts-node", "ava"])
                     )
-                    has_node_modules = (p / "node_modules").is_dir()
-
                     if is_builtin_node or has_node_modules:
-                        return "node:20-alpine", ["npm", "test"]
+                        return SandboxExecutionPlan(
+                            ecosystem="node",
+                            verify_image="node:20-alpine",
+                            verify_command=["npm", "test"],
+                            verification_mode="test",
+                        )
+                    if two_stage:
+                        return SandboxExecutionPlan(
+                            ecosystem="node",
+                            install_image="node:20-alpine",
+                            install_command=self._node_install_command(),
+                            verify_image="node:20-alpine",
+                            verify_command=["npm", "test"],
+                            verification_mode="test",
+                        )
+                    return SandboxExecutionPlan(
+                        ecosystem="node",
+                        verify_image="node:20-alpine",
+                        verify_command=[
+                            "sh",
+                            "-c",
+                            f"echo '[INFO] Node.js project detected with \"{test_script}\", but node_modules is not committed in git clone. Skipping offline sandbox execution gracefully.' && exit 0",
+                        ],
+                        verification_mode="skipped",
+                        needs_staging=False,
+                    )
 
-                    # If node_modules is not committed in git clone, skip npm test gracefully
-                    return "node:20-alpine", [
-                        "sh", "-c",
-                        f"echo '[INFO] Node.js project detected with \"{test_script}\", but node_modules is not committed in git clone. Skipping offline sandbox execution gracefully.' && exit 0"
-                    ]
+                # Pure Node project without real test script: consider typecheck/build fallback
+                # unless composer.json is present (Laravel/Vite uses PHP as primary backend)
+                if not (p / "composer.json").exists() and self.allow_build_fallback:
+                    fallback_cmd: Optional[List[str]] = None
+                    if scripts.get("typecheck"):
+                        fallback_cmd = ["npm", "run", "typecheck"]
+                    elif scripts.get("build"):
+                        fallback_cmd = ["npm", "run", "build"]
+                    elif (p / "tsconfig.json").exists():
+                        fallback_cmd = ["npx", "--no-install", "tsc", "--noEmit"]
+
+                    if fallback_cmd:
+                        install_img = "node:20-alpine" if (two_stage and not has_node_modules) else None
+                        install_cmd = self._node_install_command() if install_img else None
+                        if has_node_modules or two_stage:
+                            return SandboxExecutionPlan(
+                                ecosystem="node",
+                                install_image=install_img,
+                                install_command=install_cmd,
+                                verify_image="node:20-alpine",
+                                verify_command=fallback_cmd,
+                                verification_mode="build_fallback",
+                            )
             except Exception as e:
                 logger.warning(f"Failed to inspect package.json in {repo_dir}: {e}")
 
-        # Python projects
+        # 2. Python projects
         if (p / "pyproject.toml").exists() or (p / "requirements.txt").exists():
-            return "python:3.11-slim", ["pytest"]
+            if two_stage:
+                install_target = "-r requirements.txt pytest" if (p / "requirements.txt").exists() else ". pytest"
+                return SandboxExecutionPlan(
+                    ecosystem="python",
+                    install_image="python:3.11-slim",
+                    install_command=[
+                        "sh",
+                        "-c",
+                        f"python -m venv .sandbox_venv && .sandbox_venv/bin/pip install --no-cache-dir --quiet {install_target}",
+                    ],
+                    verify_image="python:3.11-slim",
+                    verify_command=[".sandbox_venv/bin/pytest"],
+                    fallback_verify_command=[".sandbox_venv/bin/python", "-m", "compileall", "-q", "."]
+                    if self.allow_build_fallback
+                    else None,
+                    verification_mode="test",
+                )
+            return SandboxExecutionPlan(
+                ecosystem="python",
+                verify_image="python:3.11-slim",
+                verify_command=["pytest"],
+                verification_mode="test",
+            )
 
-        # PHP / Laravel projects
+        # 3. PHP / Laravel projects
         if (p / "composer.json").exists() or (p / "artisan").exists() or (p / "phpunit.xml").exists():
             if (p / "vendor" / "bin" / "phpunit").exists():
-                return "php:8.2-cli-alpine", ["./vendor/bin/phpunit"]
-            return "alpine:latest", [
-                "sh", "-c",
-                "echo 'PHP/Laravel project detected without committed vendor test binaries. Skipping sandbox test.' && exit 0"
-            ]
+                return SandboxExecutionPlan(
+                    ecosystem="php",
+                    verify_image="php:8.2-cli-alpine",
+                    verify_command=["./vendor/bin/phpunit"],
+                    verification_mode="test",
+                )
+            has_phpunit_cfg = (p / "phpunit.xml").exists() or (p / "phpunit.xml.dist").exists()
+            if two_stage and (p / "composer.json").exists():
+                if has_phpunit_cfg:
+                    return SandboxExecutionPlan(
+                        ecosystem="php",
+                        install_image="composer:2",
+                        install_command=self._composer_install_command(),
+                        verify_image="php:8.2-cli-alpine",
+                        verify_command=[
+                            "sh",
+                            "-c",
+                            "if [ -x ./vendor/bin/phpunit ]; then ./vendor/bin/phpunit; else echo 'phpunit binary not found after composer install'; exit 127; fi",
+                        ],
+                        verification_mode="test",
+                    )
+                if self.allow_build_fallback:
+                    return SandboxExecutionPlan(
+                        ecosystem="php",
+                        install_image="composer:2",
+                        install_command=self._composer_install_command(),
+                        verify_image="php:8.2-cli-alpine",
+                        verify_command=[
+                            "sh",
+                            "-c",
+                            "find . -name '*.php' -not -path './vendor/*' -print0 | xargs -0 -r -n1 php -l",
+                        ],
+                        verification_mode="syntax_check",
+                    )
+            return SandboxExecutionPlan(
+                ecosystem="php",
+                verify_image="alpine:latest",
+                verify_command=[
+                    "sh",
+                    "-c",
+                    "echo 'PHP/Laravel project detected without committed vendor test binaries. Skipping sandbox test.' && exit 0",
+                ],
+                verification_mode="skipped",
+                needs_staging=False,
+            )
 
-        # Go projects
+        # 4. Go projects
         if (p / "go.mod").exists():
-            return "golang:1.22-alpine", ["go", "test", "./..."]
+            if two_stage:
+                return SandboxExecutionPlan(
+                    ecosystem="go",
+                    install_image="golang:1.22-alpine",
+                    install_command=["sh", "-c", "GOPATH=$(pwd)/.sandbox_gopath go mod download"],
+                    verify_image="golang:1.22-alpine",
+                    verify_command=["sh", "-c", "GOPATH=$(pwd)/.sandbox_gopath go test ./..."],
+                    verification_mode="test",
+                )
+            return SandboxExecutionPlan(
+                ecosystem="go",
+                verify_image="golang:1.22-alpine",
+                verify_command=["go", "test", "./..."],
+                verification_mode="test",
+            )
 
-        # Rust projects
+        # 5. Rust projects
         if (p / "Cargo.toml").exists():
-            return "rust:1.75-alpine", ["cargo", "test"]
+            return SandboxExecutionPlan(
+                ecosystem="rust",
+                verify_image="rust:1.75-alpine",
+                verify_command=["cargo", "test"],
+                verification_mode="test",
+            )
 
         # Default fallback
-        return "alpine:latest", ["sh", "-c", "echo 'No test configuration detected' && exit 0"]
+        return SandboxExecutionPlan(
+            ecosystem="unknown",
+            verify_image="alpine:latest",
+            verify_command=["sh", "-c", "echo 'No test configuration detected' && exit 0"],
+            verification_mode="skipped",
+            needs_staging=False,
+        )
 
-    async def run_tests(
+    def detect_runner_image_and_command(self, repo_dir: str) -> tuple[str, list[str]]:
+        """Legacy offline single-stage detector preserved for backwards compatibility."""
+        plan = self.detect_sandbox_plan(repo_dir, allow_two_stage=False)
+        return plan.verify_image, plan.verify_command
+
+    @staticmethod
+    def _is_running_in_container() -> bool:
+        return os.path.exists("/.dockerenv") or os.environ.get("RUNNING_IN_DOCKER") == "true"
+
+    def _resolve_staging_root(self, abs_repo_dir: str) -> Path:
+        if self.staging_base_dir:
+            return Path(self.staging_base_dir)
+
+        ws_path = os.path.abspath(settings.workspace_path)
+        if self._is_running_in_container() and os.path.exists(ws_path):
+            return Path(ws_path) / ".sandbox_staging"
+
+        try:
+            if os.path.exists(ws_path) and os.path.commonpath([abs_repo_dir, ws_path]) == ws_path:
+                return Path(ws_path) / ".sandbox_staging"
+        except ValueError:
+            pass
+
+        return Path(tempfile.gettempdir()) / "secagent_sandbox_staging"
+
+    def _prepare_staging_dir(self, abs_repo_dir: str) -> str:
+        staging_root = self._resolve_staging_root(abs_repo_dir)
+        staging_root.mkdir(parents=True, exist_ok=True)
+        staging_dir = staging_root / f"run-{uuid.uuid4().hex[:12]}"
+        shutil.copytree(
+            abs_repo_dir,
+            staging_dir,
+            symlinks=True,
+            ignore=shutil.ignore_patterns(
+                ".git",
+                "node_modules",
+                "vendor",
+                ".venv",
+                ".sandbox_venv",
+                ".sandbox_gopath",
+                ".sandbox_staging",
+                "__pycache__",
+            ),
+        )
+        return str(staging_dir)
+
+    @staticmethod
+    def _cleanup_staging_dir(staging_dir: Optional[str]) -> None:
+        if staging_dir and os.path.exists(staging_dir):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+    def _build_docker_args(
         self,
-        repo_dir: str,
-        custom_image: Optional[str] = None,
-        custom_command: Optional[list[str]] = None
-    ) -> TestRunResult:
-        """Run unit tests inside ephemeral Docker container with network disabled."""
-        image, cmd = self.detect_runner_image_and_command(repo_dir)
-        if custom_image:
-            image = custom_image
-        if custom_command:
-            cmd = custom_command
-
-        abs_repo_dir = os.path.abspath(repo_dir)
-
-        # Detect if executing from inside a docker container (Docker-outside-of-Docker pattern)
-        is_in_container = os.path.exists("/.dockerenv") or os.environ.get("RUNNING_IN_DOCKER") == "true"
+        work_dir: str,
+        image: str,
+        cmd: List[str],
+        network_mode: str = "none",
+        memory_limit: Optional[str] = None,
+        env_vars: Optional[Dict[str, str]] = None,
+    ) -> List[str]:
         container_name = os.environ.get("CONTAINER_NAME", "security-agent-core")
+        mem = memory_limit or self.memory_limit
 
-        if is_in_container:
-            docker_args = [
-                "docker", "run", "--rm",
-                "--network", "none",
-                "--memory", self.memory_limit,
-                f"--cpus={self.cpu_limit}",
-                f"--pids-limit={self.pids_limit}",
-                "--tmpfs", "/tmp",
-                "--volumes-from", container_name,
-                "-w", abs_repo_dir,
-                image
-            ] + cmd
+        args = [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            network_mode,
+            "--memory",
+            mem,
+            f"--cpus={self.cpu_limit}",
+            f"--pids-limit={self.pids_limit}",
+            "--tmpfs",
+            "/tmp",
+        ]
+
+        if env_vars:
+            for k, v in env_vars.items():
+                args.extend(["-e", f"{k}={v}"])
+
+        if self._is_running_in_container():
+            args.extend(["--volumes-from", container_name, "-w", work_dir])
         else:
-            docker_args = [
-                "docker", "run", "--rm",
-                "--network", "none",
-                "--memory", self.memory_limit,
-                f"--cpus={self.cpu_limit}",
-                f"--pids-limit={self.pids_limit}",
-                "--tmpfs", "/tmp",
-                "-v", f"{abs_repo_dir}:/app:rw",
-                "-w", "/app",
-                image
-            ] + cmd
+            args.extend(["-v", f"{work_dir}:/app:rw", "-w", "/app"])
 
-        logger.info(f"Running sandbox test: {' '.join(docker_args)}")
+        args.append(image)
+        args.extend(cmd)
+        return args
 
+    async def _exec_container(
+        self,
+        work_dir: str,
+        image: str,
+        cmd: List[str],
+        network_mode: str,
+        memory_limit: str,
+        timeout_seconds: int,
+        env_vars: Optional[Dict[str, str]] = None,
+        verification_mode: str = "test",
+    ) -> TestRunResult:
+        docker_args = self._build_docker_args(
+            work_dir=work_dir,
+            image=image,
+            cmd=cmd,
+            network_mode=network_mode,
+            memory_limit=memory_limit,
+            env_vars=env_vars,
+        )
+        logger.info(f"Running sandbox container ({network_mode}): {' '.join(docker_args)}")
+
+        process = None
         try:
             process = await asyncio.create_subprocess_exec(
                 *docker_args,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+                stderr=asyncio.subprocess.PIPE,
             )
             stdout_bytes, stderr_bytes = await asyncio.wait_for(
                 process.communicate(),
-                timeout=self.timeout_seconds
+                timeout=timeout_seconds,
             )
             stdout = stdout_bytes.decode(errors="replace")
             stderr = stderr_bytes.decode(errors="replace")
-            exit_code = process.returncode or 0
-            passed = (exit_code == 0)
-
+            exit_code = process.returncode if process.returncode is not None else 0
             return TestRunResult(
-                passed=passed,
+                passed=(exit_code == 0),
                 exit_code=exit_code,
                 stdout=stdout,
-                stderr=stderr
+                stderr=stderr,
+                verification_mode=verification_mode,
             )
         except asyncio.CancelledError:
-            try:
-                process.kill()
-                await process.wait()
-            except Exception:
-                pass
+            if process is not None:
+                try:
+                    process.kill()
+                    await process.wait()
+                except Exception:
+                    pass
             raise
         except asyncio.TimeoutError:
-            logger.error(f"Sandbox test timed out after {self.timeout_seconds}s")
+            if process is not None:
+                try:
+                    process.kill()
+                    await process.wait()
+                except Exception:
+                    pass
+            logger.error(f"Sandbox execution timed out after {timeout_seconds}s")
             return TestRunResult(
                 passed=False,
                 exit_code=124,
                 stdout="",
-                stderr=f"Test execution timed out after {self.timeout_seconds} seconds."
+                stderr=f"Execution timed out after {timeout_seconds} seconds.",
+                verification_mode=verification_mode,
             )
         except Exception as e:
             logger.error(f"Failed to execute sandbox container: {e}")
@@ -173,6 +442,130 @@ class DockerSandboxRunner:
                 passed=False,
                 exit_code=1,
                 stdout="",
-                stderr=str(e)
+                stderr=str(e),
+                verification_mode=verification_mode,
             )
 
+    async def run_tests(
+        self,
+        repo_dir: str,
+        custom_image: Optional[str] = None,
+        custom_command: Optional[list[str]] = None,
+    ) -> TestRunResult:
+        """Execute Stage 1 dependency provisioning (if needed) and Stage 2 offline verification."""
+        abs_repo_dir = os.path.abspath(repo_dir)
+
+        if custom_image or custom_command:
+            image, cmd = self.detect_runner_image_and_command(repo_dir)
+            return await self._exec_container(
+                work_dir=abs_repo_dir,
+                image=custom_image or image,
+                cmd=custom_command or cmd,
+                network_mode="none",
+                memory_limit=self.memory_limit,
+                timeout_seconds=self.timeout_seconds,
+                env_vars={"CI": "true"},
+                verification_mode="custom",
+            )
+
+        plan = self.detect_sandbox_plan(abs_repo_dir)
+
+        if not plan.needs_staging:
+            return await self._exec_container(
+                work_dir=abs_repo_dir,
+                image=plan.verify_image,
+                cmd=plan.verify_command,
+                network_mode="none",
+                memory_limit=self.memory_limit,
+                timeout_seconds=self.timeout_seconds,
+                verification_mode=plan.verification_mode,
+            )
+
+        staging_dir: Optional[str] = None
+        stage1_stdout = ""
+        try:
+            staging_dir = self._prepare_staging_dir(abs_repo_dir)
+
+            # Stage 1: Dependency provisioning in isolated staging copy
+            if plan.install_image and plan.install_command:
+                stage1_res = await self._exec_container(
+                    work_dir=staging_dir,
+                    image=plan.install_image,
+                    cmd=plan.install_command,
+                    network_mode="bridge",
+                    memory_limit=self.install_memory_limit,
+                    timeout_seconds=self.install_timeout_seconds,
+                    env_vars={"CI": "true"},
+                    verification_mode=plan.verification_mode,
+                )
+                stage1_stdout = stage1_res.stdout.strip()
+                if not stage1_res.passed:
+                    stage1_err = stage1_res.stderr.strip() or stage1_stdout or "Stage 1 dependency install failed."
+                    return TestRunResult(
+                        passed=False,
+                        exit_code=stage1_res.exit_code,
+                        stdout=stage1_stdout,
+                        stderr=f"[Stage 1 Dependency Install Failed]\n{stage1_err}",
+                        stage_failed="stage1_install",
+                        verification_mode=plan.verification_mode,
+                    )
+
+            # Stage 2: Offline verification (--network none)
+            stage2_res = await self._exec_container(
+                work_dir=staging_dir,
+                image=plan.verify_image,
+                cmd=plan.verify_command,
+                network_mode="none",
+                memory_limit=self.memory_limit,
+                timeout_seconds=self.timeout_seconds,
+                env_vars={"CI": "true"},
+                verification_mode=plan.verification_mode,
+            )
+
+            # For pytest exit code 5 (no tests collected), run compileall syntax fallback if configured
+            if (
+                not stage2_res.passed
+                and plan.ecosystem == "python"
+                and stage2_res.exit_code == 5
+                and plan.fallback_verify_command
+            ):
+                fallback_res = await self._exec_container(
+                    work_dir=staging_dir,
+                    image=plan.verify_image,
+                    cmd=plan.fallback_verify_command,
+                    network_mode="none",
+                    memory_limit=self.memory_limit,
+                    timeout_seconds=self.timeout_seconds,
+                    env_vars={"CI": "true"},
+                    verification_mode="build_fallback",
+                )
+                combined_stdout = "\n".join(
+                    p for p in [stage1_stdout, "[Stage 2] Pytest collected 0 tests; ran compileall syntax check.", fallback_res.stdout.strip()] if p
+                )
+                return TestRunResult(
+                    passed=fallback_res.passed,
+                    exit_code=fallback_res.exit_code,
+                    stdout=combined_stdout,
+                    stderr=fallback_res.stderr,
+                    stage_failed=None if fallback_res.passed else "stage2_verify",
+                    verification_mode="build_fallback",
+                )
+
+            combined_stdout = "\n".join(
+                p
+                for p in [
+                    ("[Stage 1] Dependencies provisioned in isolated staging directory." if plan.install_command else ""),
+                    stage2_res.stdout.strip(),
+                ]
+                if p
+            )
+            return TestRunResult(
+                passed=stage2_res.passed,
+                exit_code=stage2_res.exit_code,
+                stdout=combined_stdout,
+                stderr=stage2_res.stderr,
+                stage_failed=None if stage2_res.passed else "stage2_verify",
+                verification_mode=plan.verification_mode,
+            )
+        finally:
+            self._cleanup_staging_dir(staging_dir)

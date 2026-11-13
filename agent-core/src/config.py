@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     n8n_webhook_url: str = Field(default="http://n8n:5678/webhook")
     sandbox_memory_limit: str = Field(default="1024m")
     sandbox_cpu_limit: float = Field(default=1.5)
+    sandbox_enable_two_stage_install: bool = Field(default=True)
+    sandbox_install_timeout_seconds: int = Field(default=180)
+    sandbox_install_memory_limit: str = Field(default="2048m")
+    sandbox_ignore_install_scripts: bool = Field(default=True)
+    sandbox_allow_build_fallback: bool = Field(default=True)
     max_repair_retries: int = Field(default=3)
     max_bundled_vulns: int = Field(default=10)
 

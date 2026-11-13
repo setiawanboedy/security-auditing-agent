@@ -287,6 +287,28 @@ async def test_pr_delivery_bundled_branch_and_title(tmp_path):
     assert "Autonomous Security Remediation Batch (2 Issues)" in call_kwargs["body"]
 
 
+@pytest.mark.asyncio
+async def test_sandbox_verification_routes_stage1_registry_error_to_reflection():
+    from unittest.mock import AsyncMock
+    from src.sandbox.docker_runner import TestRunResult
 
+    nodes = SecurityAgentNodes()
+    nodes.sandbox.run_tests = AsyncMock(return_value=TestRunResult(
+        passed=False,
+        exit_code=1,
+        stdout="",
+        stderr="[Stage 1 Dependency Install Failed]\nnpm error 404 Not Found - badpkg@99.99.99",
+        stage_failed="stage1_install",
+        verification_mode="test",
+    ))
 
+    result = await nodes.sandbox_verification_node({
+        "work_dir": "/tmp/dummy",
+        "retry_count": 0,
+        "max_retries": 3,
+    })
+
+    # "404 Not Found" during Stage 1 must NOT trigger missing-runner bypass
+    assert result["is_verified"] is False
+    assert result["sandbox_skipped"] is False
 

@@ -472,7 +472,7 @@ class SecurityAgentNodes:
         }
 
     async def sandbox_verification_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
-        """Node 4: Executes unit tests in ephemeral container (--network none)."""
+        """Node 4: Executes two-stage dependency install and offline unit/build verification."""
         state = _to_dict(raw_state)
         work_dir = state["work_dir"]
         step_logger = self._get_step_logger(state)
@@ -480,20 +480,41 @@ class SecurityAgentNodes:
         if step_logger:
             step_logger.start_step(
                 "sandbox_verification",
-                f"Launching isolated Docker sandbox container (--network none) for {work_dir}..."
+                f"Launching two-stage isolated Docker sandbox for {work_dir}..."
             )
 
-        logger.info(f"[Node 4] Running ephemeral sandbox verification in {work_dir}")
+        logger.info(f"[Node 4] Running two-stage sandbox verification in {work_dir}")
 
         result = await self.sandbox.run_tests(work_dir)
 
         combined_output = (result.stdout + "\n" + result.stderr).lower()
-        is_missing_runner = (result.exit_code == 127) or (
-            not result.passed and any(phrase in combined_output for phrase in ["not found", "command not found"])
+        stage_failed = getattr(result, "stage_failed", None)
+        verification_mode = getattr(result, "verification_mode", "test")
+
+        docker_unavailable = any(
+            phrase in combined_output
+            for phrase in [
+                "cannot connect to the docker daemon",
+                "is the docker daemon running",
+                "docker: not found",
+                "docker: command not found",
+            ]
         )
-        sandbox_skipped = is_missing_runner or (
-            "skipping" in combined_output and ("sandbox test" in combined_output or "sandbox execution" in combined_output)
-        )
+
+        if stage_failed == "stage1_install":
+            # Only bypass Stage 1 if Docker itself is unavailable; registry/version errors must trigger reflection
+            is_missing_runner = docker_unavailable
+        else:
+            is_missing_runner = (result.exit_code == 127) or docker_unavailable or (
+                not result.passed and any(phrase in combined_output for phrase in ["not found", "command not found"])
+            )
+
+        explicit_skip = (
+            "skipping" in combined_output
+            and ("sandbox test" in combined_output or "sandbox execution" in combined_output)
+        ) or "no test configuration detected" in combined_output
+
+        sandbox_skipped = is_missing_runner or explicit_skip or (verification_mode == "skipped")
         is_verified = result.passed or sandbox_skipped
 
         if step_logger:
@@ -505,14 +526,26 @@ class SecurityAgentNodes:
                     step_logger.log("sandbox_verification", line, level="WARN")
 
             if result.passed and not sandbox_skipped:
+                mode_label = (
+                    "Build/typecheck fallback"
+                    if verification_mode == "build_fallback"
+                    else "PHP syntax check"
+                    if verification_mode == "syntax_check"
+                    else "Unit and regression tests"
+                )
                 step_logger.complete_step(
                     "sandbox_verification",
-                    f"Unit and regression tests verified successfully! (Exit code: {result.exit_code})"
+                    f"{mode_label} verified successfully in offline Stage 2 sandbox! (Exit code: {result.exit_code})"
                 )
             elif sandbox_skipped:
                 step_logger.complete_step(
                     "sandbox_verification",
-                    f"Sandbox verification bypassed: Test runner binary not found or skipped in offline container (Exit code: {result.exit_code}). Bypassing reflection loop."
+                    f"Sandbox verification bypassed: Test runner/Docker unavailable or no test/build configuration found (Exit code: {result.exit_code})."
+                )
+            elif stage_failed == "stage1_install":
+                step_logger.fail_step(
+                    "sandbox_verification",
+                    f"Stage 1 dependency install failed (Exit code: {result.exit_code}). Routing to reflection loop."
                 )
             else:
                 step_logger.fail_step(
@@ -520,7 +553,10 @@ class SecurityAgentNodes:
                     f"Sandbox verification failed (Exit code: {result.exit_code}). Routing to reflection loop."
                 )
 
-        logger.info(f"Sandbox test result: Passed={result.passed}, ExitCode={result.exit_code}, Skipped={sandbox_skipped}")
+        logger.info(
+            f"Sandbox test result: Passed={result.passed}, ExitCode={result.exit_code}, "
+            f"Skipped={sandbox_skipped}, Mode={verification_mode}, StageFailed={stage_failed}"
+        )
         return {
             "is_verified": is_verified,
             "sandbox_skipped": sandbox_skipped,

@@ -1,6 +1,9 @@
 import os
 import tempfile
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
+
 from src.sandbox.docker_runner import DockerSandboxRunner
 
 
@@ -83,3 +86,168 @@ def test_sandbox_skips_npm_test_when_script_missing():
         assert "PHP/Laravel project" in cmd[-1] or "exit 0" in cmd[-1]
 
 
+def test_two_stage_plan_node_with_missing_node_modules():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with open(os.path.join(tmpdir, "package.json"), "w") as f:
+            f.write('{"scripts": {"test": "jest"}}')
+
+        runner = DockerSandboxRunner(enable_two_stage_install=True, ignore_install_scripts=True)
+        plan = runner.detect_sandbox_plan(tmpdir)
+
+        assert plan.ecosystem == "node"
+        assert plan.install_image == "node:20-alpine"
+        assert plan.install_command == [
+            "npm", "install", "--package-lock=false", "--no-audit", "--no-fund", "--ignore-scripts"
+        ]
+        assert plan.verify_image == "node:20-alpine"
+        assert plan.verify_command == ["npm", "test"]
+        assert plan.needs_staging is True
+
+
+def test_two_stage_plan_node_build_fallback_without_test_script():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with open(os.path.join(tmpdir, "package.json"), "w") as f:
+            f.write('{"scripts": {"build": "vite build"}}')
+
+        runner = DockerSandboxRunner(enable_two_stage_install=True, allow_build_fallback=True)
+        plan = runner.detect_sandbox_plan(tmpdir)
+
+        assert plan.ecosystem == "node"
+        assert plan.verification_mode == "build_fallback"
+        assert plan.install_command is not None
+        assert plan.verify_command == ["npm", "run", "build"]
+
+
+def test_two_stage_plan_python_and_php():
+    with tempfile.TemporaryDirectory() as py_dir:
+        with open(os.path.join(py_dir, "requirements.txt"), "w") as f:
+            f.write("fastapi==0.115.0\n")
+
+        runner = DockerSandboxRunner(enable_two_stage_install=True, allow_build_fallback=True)
+        py_plan = runner.detect_sandbox_plan(py_dir)
+        assert py_plan.ecosystem == "python"
+        assert py_plan.install_image == "python:3.11-slim"
+        assert ".sandbox_venv" in " ".join(py_plan.install_command or [])
+        assert py_plan.verify_command == [".sandbox_venv/bin/pytest"]
+        assert py_plan.fallback_verify_command == [".sandbox_venv/bin/python", "-m", "compileall", "-q", "."]
+
+    with tempfile.TemporaryDirectory() as php_dir:
+        with open(os.path.join(php_dir, "composer.json"), "w") as f:
+            f.write('{"require": {"laravel/framework": "^11.0"}}')
+
+        php_plan = runner.detect_sandbox_plan(php_dir)
+        assert php_plan.ecosystem == "php"
+        assert php_plan.install_image == "composer:2"
+        assert "--no-scripts" in (php_plan.install_command or [])
+        assert php_plan.verification_mode == "syntax_check"
+
+
+@pytest.mark.asyncio
+async def test_two_stage_run_tests_executes_stage1_then_offline_stage2_and_cleans_staging():
+    with tempfile.TemporaryDirectory() as repo_dir, tempfile.TemporaryDirectory() as staging_root:
+        with open(os.path.join(repo_dir, "package.json"), "w") as f:
+            f.write('{"scripts": {"test": "jest"}}')
+
+        runner = DockerSandboxRunner(
+            enable_two_stage_install=True,
+            ignore_install_scripts=True,
+            staging_base_dir=staging_root,
+        )
+
+        recorded_calls = []
+
+        async def fake_subprocess_exec(*args, **kwargs):
+            recorded_calls.append(list(args))
+            proc = MagicMock()
+            proc.returncode = 0
+            proc.communicate = AsyncMock(return_value=(b"ok\n", b""))
+            return proc
+
+        with patch("src.sandbox.docker_runner.asyncio.create_subprocess_exec", side_effect=fake_subprocess_exec):
+            res = await runner.run_tests(repo_dir)
+
+        assert res.passed is True
+        assert res.exit_code == 0
+        assert len(recorded_calls) == 2
+
+        stage1_cmd, stage2_cmd = recorded_calls[0], recorded_calls[1]
+        assert "--network" in stage1_cmd
+        assert stage1_cmd[stage1_cmd.index("--network") + 1] == "bridge"
+        assert "--ignore-scripts" in stage1_cmd
+
+        assert "--network" in stage2_cmd
+        assert stage2_cmd[stage2_cmd.index("--network") + 1] == "none"
+        assert "npm" in stage2_cmd and "test" in stage2_cmd
+
+        # Staging directory cleaned up and original repo left untouched
+        assert os.listdir(staging_root) == []
+        assert not os.path.exists(os.path.join(repo_dir, "node_modules"))
+
+
+@pytest.mark.asyncio
+async def test_two_stage_run_tests_stops_when_stage1_install_fails():
+    with tempfile.TemporaryDirectory() as repo_dir, tempfile.TemporaryDirectory() as staging_root:
+        with open(os.path.join(repo_dir, "package.json"), "w") as f:
+            f.write('{"scripts": {"test": "jest"}, "dependencies": {"badpkg": "99.99.99"}}')
+
+        runner = DockerSandboxRunner(
+            enable_two_stage_install=True,
+            staging_base_dir=staging_root,
+        )
+
+        recorded_calls = []
+
+        async def fake_subprocess_exec(*args, **kwargs):
+            recorded_calls.append(list(args))
+            proc = MagicMock()
+            proc.returncode = 1
+            proc.communicate = AsyncMock(return_value=(b"", b"npm error 404 Not Found - badpkg@99.99.99"))
+            return proc
+
+        with patch("src.sandbox.docker_runner.asyncio.create_subprocess_exec", side_effect=fake_subprocess_exec):
+            res = await runner.run_tests(repo_dir)
+
+        assert res.passed is False
+        assert res.stage_failed == "stage1_install"
+        assert "[Stage 1 Dependency Install Failed]" in res.stderr
+        assert len(recorded_calls) == 1
+        assert os.listdir(staging_root) == []
+
+
+@pytest.mark.asyncio
+async def test_two_stage_python_pytest_exit5_runs_compileall_fallback():
+    with tempfile.TemporaryDirectory() as repo_dir, tempfile.TemporaryDirectory() as staging_root:
+        with open(os.path.join(repo_dir, "requirements.txt"), "w") as f:
+            f.write("fastapi==0.115.0\n")
+
+        runner = DockerSandboxRunner(
+            enable_two_stage_install=True,
+            allow_build_fallback=True,
+            staging_base_dir=staging_root,
+        )
+
+        calls = []
+
+        async def fake_subprocess_exec(*args, **kwargs):
+            idx = len(calls)
+            calls.append(list(args))
+            proc = MagicMock()
+            if idx == 0:  # Stage 1 pip install
+                proc.returncode = 0
+                proc.communicate = AsyncMock(return_value=(b"installed", b""))
+            elif idx == 1:  # Stage 2 pytest -> exit code 5 (no tests collected)
+                proc.returncode = 5
+                proc.communicate = AsyncMock(return_value=(b"no tests ran", b""))
+            else:  # Stage 2 compileall fallback
+                proc.returncode = 0
+                proc.communicate = AsyncMock(return_value=(b"", b""))
+            return proc
+
+        with patch("src.sandbox.docker_runner.asyncio.create_subprocess_exec", side_effect=fake_subprocess_exec):
+            res = await runner.run_tests(repo_dir)
+
+        assert res.passed is True
+        assert res.verification_mode == "build_fallback"
+        assert len(calls) == 3
+        assert "compileall" in " ".join(calls[2])
+        assert os.listdir(staging_root) == []
