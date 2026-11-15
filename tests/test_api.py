@@ -1,3 +1,4 @@
+from unittest.mock import AsyncMock, patch
 import pytest
 from starlette.testclient import TestClient
 from src.api.main import app, RUNS_STORE
@@ -19,7 +20,9 @@ def test_dispatch_and_get_status():
         "repo_url": "https://github.com/example-org/sample-app.git",
         "target_branch": "main"
     }
-    dispatch_res = client.post("/scan/dispatch", json=payload)
+    with patch("src.api.main.execute_agent_pipeline", new_callable=AsyncMock), \
+         patch("src.api.main.persist_run", new_callable=AsyncMock):
+        dispatch_res = client.post("/scan/dispatch", json=payload)
     assert dispatch_res.status_code == 200
     dispatch_data = dispatch_res.json()
     assert "run_id" in dispatch_data
@@ -33,6 +36,27 @@ def test_dispatch_and_get_status():
     assert status_res.status_code == 200
     status_data = status_res.json()
     assert status_data["repo_name"] == "sample-app"
+
+
+def test_dashboard_auth_token_enforced_when_configured():
+    with patch("src.api.auth.settings.dashboard_auth_token", "super-secret-token"):
+        # /health remains accessible for container/load-balancer checks
+        assert client.get("/health").status_code == 200
+
+        # Protected endpoints reject missing or invalid tokens
+        unauth = client.get("/")
+        assert unauth.status_code == 401
+
+        bad = client.get("/api/runs", headers={"Authorization": "Bearer wrong-token"})
+        assert bad.status_code == 401
+
+        # Bearer header or query param succeeds
+        ok_bearer = client.get("/", headers={"Authorization": "Bearer super-secret-token"})
+        assert ok_bearer.status_code == 200
+
+        ok_query = client.get("/?token=super-secret-token")
+        assert ok_query.status_code == 200
+        assert "secbot_auth=super-secret-token" in ok_query.headers.get("set-cookie", "")
 
 
 def test_handle_human_callback_approved():

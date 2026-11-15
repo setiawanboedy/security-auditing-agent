@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     github_client_secret: Optional[str] = None
     github_oauth_redirect_uri: str = Field(default="http://localhost:8000/api/github/oauth/callback")
     workspace_path: str = Field(default="/app/workspace")
+    sandbox_staging_dir: Optional[str] = None
+    sandbox_staging_volume: Optional[str] = None
     n8n_webhook_url: str = Field(default="http://n8n:5678/webhook")
     sandbox_memory_limit: str = Field(default="1024m")
     sandbox_cpu_limit: float = Field(default=1.5)
@@ -31,6 +33,8 @@ class Settings(BaseSettings):
     sandbox_allow_build_fallback: bool = Field(default=True)
     max_repair_retries: int = Field(default=3)
     max_bundled_vulns: int = Field(default=10)
+    dashboard_auth_token: Optional[str] = None
+    enable_web_terminal: bool = Field(default=True)
 
 
 settings = Settings()

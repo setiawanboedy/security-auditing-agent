@@ -1,67 +1,104 @@
-# Langkah 4: Bundled GitHub PR, HITL Workflow & Telegram Bot
+# Langkah 4: Bundled GitHub PR, Alur HITL & Telegram Bot
 
 ## 1. Bundled Pull Request (`pr_delivery_node` & `GitHubClient`)
 
-Mengirim 1 Pull Request untuk setiap 1 CVE di proyek nyata akan membanjiri maintainer dengan puluhan PR terpisah. Sistem ini memakai mekanisme **Bundled Remediation**:
+Kalau satu repo punya 10 CVE terus bot buka 10 Pull Request terpisah, developer bakal pusing dan PR-nya sering tabrakan. Jadi sistem ini pakai cara **Bundled Remediation**:
 
 Di [`SecurityAgentNodes.pr_delivery_node`](file:///d:/projekanaja/security-auditing/agent-core/src/graph/nodes.py#L655-L883):
-1. **Idempotency Guard**: Jika `state.get("pr_url")` sudah ada, delivery dilewati agar tidak membuat PR ganda.
-2. **Branch & Title Naming**:
-   - Jika > 1 issue (`is_batch`): branch dinamai `fix/security-batch-<run_id>` dan judul `fix(security): resolve <N> vulnerabilities`.
-   - Jika 1 issue: branch `fix/<vuln_id>`.
-3. **Git Workflow Otomatis**:
-   Menginisialisasi identitas bot, membersihkan `.git/index.lock` yang mungkin tertinggal, `git checkout -B <branch>`, `git add -A`, `git commit`, lalu `git push --force` menggunakan `GITHUB_TOKEN`.
-4. **Rich PR Body ([`GitHubClient.format_pr_body`](file:///d:/projekanaja/security-auditing/agent-core/src/vcs/github.py#L32-L105))**:
-   Menghasilkan tabel markdown berisi daftar seluruh kerentanan yang diperbaiki (`Vulnerability ID`, `Source`, `Severity`, `Target File`, `Package / Detail`), status verifikasi sandbox (`PASSED` atau `SKIPPED (OFFLINE ENVIRONMENT)`), cuplikan log test dalam tag `<details>`, serta blok `diff`.
+1. **Anti-Dobel (`Idempotency Guard`)**: Kalau `state.get("pr_url")` sudah terisi, proses dilewati biar nggak bikin PR dua kali.
+2. **Penamaan Branch & Judul**:
+   - Kalau lebih dari 1 isu (`is_batch`): nama branch jadi `fix/security-batch-<run_id>` dan judul `fix(security): resolve <N> vulnerabilities`.
+   - Kalau cuma 1 isu: `fix/<vuln_id>`.
+3. **Proses Git Otomatis**:
+   Set identitas bot, bersihin `.git/index.lock` kalau sempat nyangkut, `git checkout -B <branch>`, `git add -A`, `git commit`, lalu `git push --force` pakai `GITHUB_TOKEN`.
+4. **Isi PR yang Lengkap ([`GitHubClient.format_pr_body`](file:///d:/projekanaja/security-auditing/agent-core/src/vcs/github.py#L32-L105))**:
+   Bikin tabel rapi di deskripsi PR (isi `Vulnerability ID`, `Source`, `Severity`, `Target File`, `Package / Detail`), status sandbox (`PASSED` atau `SKIPPED`), potongan log tes di dalam `<details>`, dan blok `diff`.
 
 ---
 
-## 2. Dua Mode Human-in-the-Loop (HITL)
+## 2. Dua Mode Persetujuan Manusia (HITL)
 
-Diatur oleh variabel environment `APPROVAL_WORKFLOW_MODE` pada [`human_approval_gate`](file:///d:/projekanaja/security-auditing/agent-core/src/graph/nodes.py#L588-L653):
+Diatur lewat variable `APPROVAL_WORKFLOW_MODE` di [`human_approval_gate`](file:///d:/projekanaja/security-auditing/agent-core/src/graph/nodes.py#L588-L653):
 
-| Mode | Alur Kerja | Kapan Dipakai |
+```mermaid
+sequenceDiagram
+    participant Sandbox as Sandbox Verification (Lolos)
+    participant Gate as human_approval_gate
+    participant Deliver as pr_delivery_node + GitHub
+    participant N8N as n8n Webhook
+    participant TG as Telegram Bot + Engineer
+
+    alt Mode A: auto_pr_approve_merge (Default)
+        Sandbox->>Gate: is_verified = True
+        Gate->>Deliver: human_approved = True (Langsung buka PR)
+        Deliver->>TG: send_pr_merge_prompt (APPROVE and MERGE / CLOSE PR)
+        TG->>Deliver: Engineer klik MERGE -> Squash Merge PR
+    else Mode B: strict_hitl_open_pr
+        Sandbox->>Gate: is_verified = True
+        Gate->>N8N: POST /security-bot-approval
+        alt n8n tidak nyambung
+            Gate->>TG: Fallback send_approval_prompt (APPROVE Open PR / REJECT)
+        end
+        TG->>Deliver: Setelah klik APPROVE -> baru push branch dan buka PR
+    end
+```
+
+| Mode | Alurnya Gimana? | Cocok Dipakai Kapan? |
 | :--- | :--- | :--- |
-| **`auto_pr_approve_merge` (Default / Option A)** | Patch terverifikasi langsung dibuatkan branch + Pull Request di GitHub terlebih dahulu (`human_approved = is_verified`), lalu Telegram mengirim tombol `[APPROVE & MERGE]`, `[TINJAU PR]`, dan `[CLOSE PR]`. | Memudahkan engineer melihat diff visual dan hasil CI GitHub Actions langsung di PR sebelum memutuskan merge/close dari Telegram. |
-| **`strict_hitl_open_pr`** | Pipeline berhenti sebelum `git push`/PR, mengirim payload approval ke **n8n webhook** (atau fallback langsung ke `telegram_service.send_approval_prompt` jika n8n tidak terjangkau) dengan tombol `[APPROVE] Open PR` / `[REJECT]`. | Kebijakan ketat organisasi di mana bot tidak boleh membuat branch/PR di remote GitHub tanpa izin manusia terlebih dahulu. |
+| **`auto_pr_approve_merge` (Default / Option A)** | Patch yang lolos tes langsung dibuatin branch + PR di GitHub dulu (`human_approved = is_verified`), baru Telegram ngirim tombol `[APPROVE & MERGE]`, `[TINJAU PR]`, sama `[CLOSE PR]`. | Enak buat sehari-hari karena engineer bisa klik link PR buat lihat diff visual & CI GitHub Actions dulu sebelum pencet merge dari Telegram. |
+| **`strict_hitl_open_pr`** | Pipeline berhenti sebelum `git push`/bikin PR, ngirim request izin ke **n8n webhook** (atau fallback langsung ke Telegram kalau n8n mati) bawa tombol `[APPROVE] Open PR` / `[REJECT]`. | Dipakai kalau aturan kantor melarang bot nge-push branch atau bikin PR apa pun ke repo GitHub sebelum diizinin manusia. |
 
 ---
 
-## 3. Arsitektur `TelegramBotService` ([`telegram_bot.py`](file:///d:/projekanaja/security-auditing/agent-core/src/api/telegram_bot.py))
+## 3. Cara Kerja `TelegramBotService` ([`telegram_bot.py`](file:///d:/projekanaja/security-auditing/agent-core/src/api/telegram_bot.py))
 
-Bot berjalan secara asinkron di lifecycle FastAPI (`lifespan` pada [`main.py`](file:///d:/projekanaja/security-auditing/agent-core/src/api/main.py#L32-L42)) menggunakan long-polling `getUpdates` (didahului `deleteWebhook` saat startup agar tidak bentrok dengan polling), serta menyediakan endpoint webhook opsional `/api/telegram/webhook`.
+Bot jalan di background bareng FastAPI (`lifespan` di [`main.py`](file:///d:/projekanaja/security-auditing/agent-core/src/api/main.py#L32-L42)) pakai long-polling `getUpdates` (didahului `deleteWebhook` waktu nyala supaya nggak bentrok), dan juga nyediain endpoint opsional `/api/telegram/webhook`.
+
+```mermaid
+flowchart LR
+    subgraph Inbound["Alur Masuk (Perintah & Tombol)"]
+        Poll["_poll_loop (self._http_client getUpdates timeout 20-30s)"] --> Dispatch["process_message / process_callback_query"]
+        Webhook["POST /api/telegram/webhook"] --> Dispatch
+        Dispatch --> Auth{"Cek TELEGRAM_ALLOWED_CHAT_IDS"}
+        Auth --> Actions["/scan, /status, /stop, MERGE, CLOSE, APPROVE, REJECT"]
+    end
+
+    subgraph Outbound["Alur Keluar yang Tahan Banting (send_message)"]
+        Caller["pr_delivery_node / Bot Handler"] --> IsoClient["Client httpx.AsyncClient(timeout=20.0) terpisah per request"]
+        IsoClient --> Resp{"HTTP Response / Exception?"}
+        Resp -->|"200 OK"| Done["Catat sukses di StepLogger"]
+        Resp -->|"Timeout / 5xx"| Retry["Exponential backoff (1s, 2s) maks 3x"]
+        Resp -->|"429 Too Many Requests"| WaitRetry["Ikuti retry_after lalu ulangi"]
+        Resp -->|"4xx non-429"| Abort["Berhenti cepat + catat detail error"]
+    end
+```
 
 ### Fitur Interaktif Bot
-- **Otorisasi Chat**: Jika `TELEGRAM_ALLOWED_CHAT_IDS` diatur, hanya chat ID terotorisasi yang boleh mengeksekusi perintah atau menekan tombol approval.
-- **Perintah Tersedia**:
-  - `/scan`: Menampilkan picker interaktif repository via inline keyboard, atau langsung `/scan <nama_repo|git_url> [branch]`, serta `/scan scheduled` untuk menjalankan semua repo aktif pada tabel `scheduled_repositories`.
-  - `/status`: Menampilkan daftar run terbaru beserta status (`RUNNING`, `PR_CREATED`, `PR_MERGED`, `COMPLETED`, `FAILED`, `STOPPED`).
-  - `/stop [run_id]`: Membatalkan asyncio task pipeline yang sedang berjalan secara graceful (`asyncio.CancelledError`) dan menandai step logger terhenti.
-- **Callback Buttons**:
-  - `MERGE:<run_id>:<pr_number>`: Memanggil `GitHubClient.merge_pull_request(..., merge_method="squash")`, memperbarui status run menjadi `PR_MERGED`, dan mem-persist ke DB.
-  - `CLOSE:<run_id>:<pr_number>`: Memanggil `GitHubClient.close_pull_request(...)` tanpa merge (`PR_CLOSED`).
-  - `APPROVE:<run_id>` / `REJECT:<run_id>`: Untuk mode strict HITL sebelum membuka PR.
-  - `SCAN:<repo_name>`: Memicu audit dari picker inline keyboard.
-
-### Reliabilitas Jaringan (`send_message`)
-Pada pengiriman pesan keluar ([`send_message`](file:///d:/projekanaja/security-auditing/agent-core/src/api/telegram_bot.py#L98-L152)):
-- Menggunakan `httpx.AsyncClient(timeout=20.0)` terpisah per pemanggilan agar tidak berebut koneksi/pool dengan loop `getUpdates` yang sedang menahan koneksi 20–30 detik.
-- Melakukan hingga `max_attempts = 3` kali percobaan dengan exponential backoff (`1.0s`, `2.0s`) untuk timeout/error jaringan atau HTTP `5xx`, menghormati `retry_after` saat HTTP `429`, dan langsung berhenti pada HTTP `4xx` non-429.
-- Mencatat tipe exception eksplisit (`{type(e).__name__}: {e!r}`) dan status keberhasilan ke `step_logger` di `pr_delivery_node`.
+- **Whitelist Chat ID**: Kalau `TELEGRAM_ALLOWED_CHAT_IDS` diisi, cuma user dari chat ID tertentu yang boleh jalanin perintah atau klik tombol merge.
+- **Perintah Bot**:
+  - `/scan`: Munculin tombol pilih repo, atau ketik langsung `/scan <nama_repo|git_url> [branch]`, atau `/scan scheduled` buat audit semua repo yang dicentang di tabel `scheduled_repositories`.
+  - `/status`: Tampilin daftar run terakhir dan statusnya (`RUNNING`, `PR_CREATED`, `PR_MERGED`, `COMPLETED`, `FAILED`, `STOPPED`).
+  - `/stop [run_id]`: Membatalkan task audit yang lagi jalan secara rapi (`asyncio.CancelledError`) dan nyatet di step logger.
+- **Aksi Tombol Callback**:
+  - `MERGE:<run_id>:<pr_number>`: Manggil `GitHubClient.merge_pull_request(..., merge_method="squash")`, ubah status jadi `PR_MERGED`, dan simpan ke database.
+  - `CLOSE:<run_id>:<pr_number>`: Manggil `GitHubClient.close_pull_request(...)` tanpa merge (`PR_CLOSED`).
+  - `APPROVE:<run_id>` / `REJECT:<run_id>`: Dipakai di mode strict HITL sebelum buka PR.
+  - `SCAN:<repo_name>`: Mulai audit waktu user klik nama repo dari inline keyboard.
 
 ---
 
-## 4. Dashboard UI & Scheduler
+## 4. Dashboard UI & Jadwal Multi-Repo
 
-- **GitHub Actions-Style Live Pipeline UI**: Endpoint `/api/runs`, `/api/runs/{run_id}`, `/scan/dispatch`, `/scan/scheduled/dispatch`, dan `/api/schedule/repos` memberi tampilan stepper progress real-time, filter status, dan live terminal logs per tahap.
-- **Multi-Repo Scheduled Scanning**: Repository terpilih disimpan di PostgreSQL (`scheduled_repositories`) dan dapat dipicu serentak melalui scheduler internal maupun perintah `/scan scheduled`.
+- **Dashboard Ala GitHub Actions**: Endpoint `/api/runs`, `/api/runs/{run_id}`, `/scan/dispatch`, `/scan/scheduled/dispatch`, dan `/api/schedule/repos` bikin tampilan progress per langkah secara real-time, filter status, plus live terminal log.
+- **Scheduled Multi-Repo**: Repo target yang dicentang disimpan di PostgreSQL (`scheduled_repositories`) dan bisa di-trigger sekaligus lewat scheduler atau `/scan scheduled`.
 
 ---
 
-## Poin Kunci untuk Menjawab Pertanyaan Interview
+## Bekal Jawaban Interview
 
-- **Kenapa memakai Bundled PR dibanding 1 CVE = 1 PR?**
-  Mengurangi noise review bagi developer, menghindari *merge conflict* antar banyak PR yang menyentuh `package.json` yang sama, dan memanfaatkan satu siklus sandbox test untuk memverifikasi seluruh kombinasi patch sekaligus.
-- **Mengapa memilih squash merge (`merge_method="squash"`) saat approval Telegram?**
-  Menjaga riwayat commit di branch utama (`main`) tetap bersih menjadi satu commit bermakna per batch remediasi keamanan.
-
+- **Kenapa pakai Bundled PR dibanding 1 CVE = 1 PR?**
+  Biar nggak nyampah di PR list, mencegah *merge conflict* antar banyak PR yang sama-sama ngedit `package.json`, dan sekali jalan sandbox test sudah ngeverifikasi seluruh kombinasi perbaikannya.
+- **Kenapa client HTTP buat `send_message` dipisah dari `getUpdates`?**
+  Long-polling `getUpdates` nahan koneksi 20-30 detik terus-terusan; pakai `httpx.AsyncClient(timeout=20.0)` terpisah plus 3x exponential backoff mencegah kirim pesan notif kena timeout atau rebutan pool koneksi.
+- **Kenapa pakai squash merge (`merge_method="squash"`) di tombol Telegram?**
+  Biar history commit di branch utama (`main`) tetap bersih: satu batch perbaikan masuk sebagai satu commit yang jelas.

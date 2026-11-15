@@ -53,7 +53,7 @@
                     <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
                     Agent Core Active
                 </span>
-                <a href="/terminal" target="_blank" class="text-xs text-slate-300 hover:text-white px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800/60 hover:bg-slate-800 transition flex items-center gap-1.5">
+                <a x-show="terminalEnabled" x-cloak href="/terminal" target="_blank" class="text-xs text-slate-300 hover:text-white px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800/60 hover:bg-slate-800 transition flex items-center gap-1.5">
                     <!-- Terminal SVG -->
                     <svg class="w-3.5 h-3.5 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <polyline points="4 17 10 11 4 5"/>
@@ -100,7 +100,7 @@
                                         <div class="font-bold text-sm text-white truncate" x-text="githubStatus.name || githubStatus.username"></div>
                                         <span class="text-[10px] px-2 py-0.5 rounded-full font-medium"
                                               :class="githubStatus.auth_method === 'oauth' ? 'bg-purple-950/70 text-purple-300 border border-purple-800/60' : 'bg-slate-800 text-slate-300 border border-slate-700'"
-                                              x-text="githubStatus.auth_method === 'oauth' ? 'OAuth' : '.env'"></span>
+                                              x-text="githubStatus.auth_method === 'oauth' ? 'OAuth' : (githubStatus.auth_method === 'manual' ? 'Token' : '.env')"></span>
                                     </div>
                                     <a :href="githubStatus.html_url" target="_blank" class="text-xs text-blue-400 hover:underline font-mono truncate block" x-text="'@' + githubStatus.username"></a>
                                 </div>
@@ -222,7 +222,7 @@
                         </div>
 
                         <!-- Terminal link hint when not connected -->
-                        <div x-show="!agyStatus.connected" class="flex items-center justify-center mt-2 text-[11px] text-slate-400 gap-1">
+                        <div x-show="!agyStatus.connected && terminalEnabled" x-cloak class="flex items-center justify-center mt-2 text-[11px] text-slate-400 gap-1">
                             <span>Or login interactively in</span>
                             <a href="/terminal" class="text-blue-400 hover:text-blue-300 underline">Web Terminal</a>
                         </div>
@@ -932,6 +932,7 @@
                 selectedRepoUrl: '',
 
                 agyStatus: { connected: false, provider: 'agy', model: 'gemini-3.8-flash', account: null },
+                terminalEnabled: __TERMINAL_ENABLED__,
                 isConnectingAgy: false,
                 authUrl: '',
                 authCode: '',
@@ -1175,6 +1176,9 @@
                         const res = await fetch('/api/agy/status');
                         if (res.ok) {
                             this.agyStatus = await res.json();
+                            if (typeof this.agyStatus.terminal_enabled === 'boolean') {
+                                this.terminalEnabled = this.agyStatus.terminal_enabled;
+                            }
                         }
                     } catch (e) {
                         console.error('Error fetching AGY status:', e);

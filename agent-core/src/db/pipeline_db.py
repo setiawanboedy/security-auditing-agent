@@ -20,6 +20,7 @@ async def get_db_pool() -> Optional[asyncpg.Pool]:
                 dsn=settings.postgres_url,
                 min_size=1,
                 max_size=10,
+                timeout=3.0,
                 command_timeout=15.0
             )
             logger.info("Connected to PostgreSQL for pipeline run persistence.")

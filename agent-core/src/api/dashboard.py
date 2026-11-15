@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse
 
 from ..config import settings
 from .store import RUNS_STORE, ACTIVE_RUN_TASKS, persist_run
+from .terminal import is_web_terminal_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +51,9 @@ async def _cleanup_active_auth_session():
 
 def get_dashboard_html() -> str:
     template_path = TEMPLATES_DIR / "dashboard.html"
-    return template_path.read_text(encoding="utf-8")
+    html = template_path.read_text(encoding="utf-8")
+    enabled_str = "true" if is_web_terminal_enabled() else "false"
+    return html.replace("__TERMINAL_ENABLED__", enabled_str)
 
 
 # Module-level alias for backward compatibility
@@ -208,7 +211,8 @@ async def get_agy_status() -> Dict[str, Any]:
         "provider": provider,
         "model": getattr(settings, "agy_model", "gemini-3.8-flash"),
         "connected": is_connected,
-        "account": ("Terminal AGY Session" if is_connected else None)
+        "account": ("Terminal AGY Session" if is_connected else None),
+        "terminal_enabled": is_web_terminal_enabled(),
     }
 
 

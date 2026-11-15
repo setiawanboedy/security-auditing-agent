@@ -251,3 +251,39 @@ async def test_two_stage_python_pytest_exit5_runs_compileall_fallback():
         assert len(calls) == 3
         assert "compileall" in " ".join(calls[2])
         assert os.listdir(staging_root) == []
+
+
+def test_sandbox_build_args_uses_dedicated_staging_volume_and_hardening_flags():
+    runner = DockerSandboxRunner(
+        staging_base_dir="/sandbox_staging",
+        staging_volume="secbot_sandbox_staging",
+    )
+    with patch.object(runner, "_is_running_in_container", return_value=True):
+        args = runner._build_docker_args(
+            work_dir="/sandbox_staging/run-abc123",
+            image="node:20-alpine",
+            cmd=["npm", "test"],
+            network_mode="none",
+        )
+
+    assert "--cap-drop=ALL" in args
+    assert "--security-opt=no-new-privileges:true" in args
+    assert "--volumes-from" not in args
+    assert "-v" in args
+    assert "secbot_sandbox_staging:/sandbox_staging:rw" in args
+    assert args[args.index("-w") + 1] == "/sandbox_staging/run-abc123"
+
+
+def test_sandbox_build_args_falls_back_to_volumes_from_without_staging_volume():
+    runner = DockerSandboxRunner(staging_volume="")
+    with patch.object(runner, "_is_running_in_container", return_value=True):
+        args = runner._build_docker_args(
+            work_dir="/app/workspace/sample-app",
+            image="node:20-alpine",
+            cmd=["npm", "test"],
+            network_mode="none",
+        )
+
+    assert "--cap-drop=ALL" in args
+    assert "--security-opt=no-new-privileges:true" in args
+    assert "--volumes-from" in args

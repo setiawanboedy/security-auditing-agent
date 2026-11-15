@@ -2,34 +2,68 @@
 
 ## 1. Multi-Provider LLM Routing (`LiteLLMClient` & `AgyClient`)
 
-Factory [`create_llm_client`](file:///d:/projekanaja/security-auditing/agent-core/src/llm/client.py#L130-L137) memilih provider secara dinamis berdasarkan `settings.llm_provider`:
+Factory [`create_llm_client`](file:///d:/projekanaja/security-auditing/agent-core/src/llm/client.py#L130-L137) milih mesin AI secara otomatis sesuai isi `settings.llm_provider`:
+
+```mermaid
+flowchart LR
+    Factory["create_llm_client"] -->|"LLM_PROVIDER=agy"| Agy["AgyClient (SDK / CLI OAuth, timeout 180s)"]
+    Factory -->|"LLM_PROVIDER=litellm"| Client["LiteLLMClient (/chat/completions OpenAI Format)"]
+    Client --> Proxy["LiteLLM Proxy (:4000)"]
+    Proxy <-->|"RPM / TPM & Routing"| Redis["Redis Queue"]
+    Proxy -->|"Log Cost / Usage"| PG["PostgreSQL"]
+    Proxy -->|"triage-model (temp 0.0)"| Gemini["Tier 2: Gemini 2.0 Flash"]
+    Gemini -->|"Fail / 429"| OpenAIMini["Backup: GPT-4o-mini -> Ollama qwen2.5:7b"]
+    Proxy -->|"patch-model (temp 0.1)"| Claude["Tier 1: Claude 3.5 Sonnet"]
+    Claude -->|"Fail / 429"| OpenAI["Backup: GPT-4o -> Ollama qwen2.5:14b"]
+```
+
 - **LiteLLM Proxy (`litellm`)** — [`LiteLLMClient`](file:///d:/projekanaja/security-auditing/agent-core/src/llm/client.py#L10-L128):
-  - Memisahkan peran model di [`litellm-config.yaml`](file:///d:/projekanaja/security-auditing/litellm-config.yaml):
-    - `triage-model` (`gemini/gemini-2.0-flash`, fallback `gpt-4o-mini` -> `ollama/qwen2.5-coder:7b`) dengan `temperature=0.0` untuk triage cepat yang deterministik.
-    - `patch-model` (`anthropic/claude-3-5-sonnet`, fallback `gpt-4o` -> `ollama/qwen2.5-coder:14b`) dengan `temperature=0.1` untuk generasi patch yang presisi.
-  - Menggunakan *usage-based routing* berbasis Redis serta mekanisme fallback otomatis ke Ollama lokal jika API cloud gagal/rate-limited.
+  - Memisahkan model berdasarkan tugasnya di [`litellm-config.yaml`](file:///d:/projekanaja/security-auditing/litellm-config.yaml):
+    - `triage-model` (`gemini/gemini-2.0-flash`, cadangan `gpt-4o-mini` -> `ollama/qwen2.5-coder:7b`) dengan `temperature=0.0` biar cepat dan konsisten waktu menyaring temuan.
+    - `patch-model` (`anthropic/claude-3-5-sonnet`, cadangan `gpt-4o` -> `ollama/qwen2.5-coder:14b`) dengan `temperature=0.1` biar hasil editan kodenya rapi dan akurat.
+  - Pakai *usage-based routing* lewat Redis, dan otomatis pindah ke Ollama lokal kalau API cloud lagi limit/mati.
 - **Antigravity OAuth Session (`agy`)** — [`AgyClient`](file:///d:/projekanaja/security-auditing/agent-core/src/llm/agy_client.py):
-  - Mendukung eksekusi via Python SDK maupun subprocess CLI (`timeout=180s`), serta memotong file raksasa pada batas aman `MAX_SAFE_FILE_CHARS = 75_000`.
+  - Bisa jalan lewat Python SDK atau CLI subprocess (`timeout=180s`), dan otomatis memotong file yang kebesaran di batas `MAX_SAFE_FILE_CHARS = 75_000` karakter.
 
 ---
 
-## 2. Node 3: Bundled Patch Generation (`patch_generation_node`)
+## 2. Node 3: Bikin Patch Sekaligus (`patch_generation_node`)
 
-Diimplementasikan pada [`SecurityAgentNodes.patch_generation_node`](file:///d:/projekanaja/security-auditing/agent-core/src/graph/nodes.py#L332-L472):
+Ada di [`SecurityAgentNodes.patch_generation_node`](file:///d:/projekanaja/security-auditing/agent-core/src/graph/nodes.py#L332-L472):
 
-### Mekanisme Penting di Node 3
-1. **Lockfile Remapping (`_resolve_target_file`)**:
-   Trivy sering melaporkan temuan pada lockfile mesin seperti `yarn.lock`, `package-lock.json`, `composer.lock`, `Pipfile.lock`, atau `poetry.lock`. Mengedit lockfile secara manual oleh LLM sangat rawan merusak hash integritas. Karena itu [`_resolve_target_file`](file:///d:/projekanaja/security-auditing/agent-core/src/graph/nodes.py#L285-L306) memetakan lockfile ke manifest yang semestinya diedit (`package.json`, `composer.json`, `Pipfile`, `pyproject.toml`).
-2. **Deduplikasi & Batch Cap (`max_bundled_vulns = 10`)**:
-   Setelah target di-remap, kandidat dideduplikasi berdasarkan tuple `(vuln_id, target_file, package_name)` lalu dibatasi maksimal `10` item per batch agar satu Pull Request tetap terukur dan mudah di-review.
-3. **Stacked Patching & Git Cleanup Saat Retry**:
-   - Pada setiap item di loop, node selalu membaca ulang konten file terbaru dari disk agar beberapa perbaikan pada manifest/file yang sama bertumpuk (*stack*) secara bersih, bukan saling menimpa.
-   - Jika sedang mengulang dari reflection loop (`retry_count > 0`), working tree dibersihkan dahulu (`git checkout -- .`) sehingga patch yang sebelumnya gagal tidak bercampur dengan percobaan baru.
-4. **Prompt & AST Safety Guard (`_extract_and_validate_patch`)**:
-   - Prompt menerapkan **Rule of Least AST Mutation**: LLM diwajibkan hanya mengubah baris yang dibutuhkan untuk patch/upgrade tanpa refactoring spekulatif.
-   - [`_extract_and_validate_patch`](file:///d:/projekanaja/security-auditing/agent-core/src/graph/nodes.py#L309-L330) mengekstrak blok kode terbesar lalu menolak mutasi berbahaya apabila output LLM mengosongkan file atau memangkas hampir seluruh baris (`len(orig_lines) > 8` menjadi `< 3`).
-5. **Cumulative Unified Diff**:
-   Menghitung `difflib.unified_diff` dari konten awal sebelum loop vs konten akhir seluruh file yang tersentuh untuk dikirim ke deskripsi PR.
+```mermaid
+flowchart TD
+    In["Kandidat Actionable"] --> Remap["_resolve_target_file (Lockfile ke Manifest)"]
+    Remap --> Dedup["Deduplikasi (vuln_id, target_file, package_name)"]
+    Dedup --> Cap["Batasi maksimal max_bundled_vulns (default 10)"]
+    Cap --> CheckRetry{"retry_count lebih dari 0?"}
+    CheckRetry -->|"Ya"| CleanGit["git checkout -- . (Bersihkan patch gagal sebelumnya)"]
+    CheckRetry -->|"Tidak"| LoopItem["Loop per item kandidat"]
+    CleanGit --> LoopItem
+    LoopItem --> ReadDisk["Baca isi file terbaru (stacked edits)"]
+    ReadDisk --> LLMCall["generate_code_patch (+ stderr jika retry)"]
+    LLMCall --> Guard{"_extract_and_validate_patch"}
+    Guard -->|"File kosong / kepotong ekstrem"| Skip["Skip item & catat WARN"]
+    Guard -->|"Valid"| WriteFile["Tulis revisi ke target_file di disk"]
+    WriteFile --> NextItem{"Masih ada kandidat?"}
+    Skip --> NextItem
+    NextItem -->|"Ya"| LoopItem
+    NextItem -->|"Tidak"| Diff["Hitung cumulative difflib.unified_diff"]
+```
+
+### Trik Penting di Node 3
+1. **Belokkan Lockfile ke Manifest (`_resolve_target_file`)**:
+   Trivy sering nunjuk file lock seperti `yarn.lock`, `package-lock.json`, `composer.lock`, `Pipfile.lock`, atau `poetry.lock`. Kalau AI disuruh ngedit lockfile langsung, hash-nya gampang rusak. Jadi [`_resolve_target_file`](file:///d:/projekanaja/security-auditing/agent-core/src/graph/nodes.py#L285-L306) memetakan lockfile ke file manifest-nya (`package.json`, `composer.json`, `Pipfile`, `pyproject.toml`).
+2. **Deduplikasi & Batas Batch (`max_bundled_vulns = 10`)**:
+   Kandidat yang target `(vuln_id, target_file, package_name)`-nya kembar digabung jadi satu, lalu dibatasi maksimal `10` item per siklus supaya PR-nya nggak kepanjangan dan gampang direview.
+3. **Edit Bertumpuk & Bersih-Bersih Saat Retry**:
+   - Tiap putaran loop selalu baca isi file terbaru dari disk, jadi kalau ada beberapa CVE di satu `package.json`, perbaikannya numpuk rapi (nggak saling timpa).
+   - Kalau masuk ke percobaan ulang (`retry_count > 0`), file dikembalikan dulu ke kondisi awal (`git checkout -- .`) biar editan yang gagal tadi nggak nyampur.
+4. **Penjaga Keamanan AST (`_extract_and_validate_patch`)**:
+   - Prompt pakai aturan **Rule of Least AST Mutation**: AI dilarang ngubah baris di luar konteks bug atau refactor aneh-aneh.
+   - [`_extract_and_validate_patch`](file:///d:/projekanaja/security-auditing/agent-core/src/graph/nodes.py#L309-L330) ngecek hasil kode dari AI; kalau ternyata filenya jadi kosong atau kepotong hampir habis (`len(orig_lines) > 8` jadi `< 3`), editannya langsung ditolak.
+5. **Hitung Diff Gabungan**:
+   Menghitung `difflib.unified_diff` dari awal sebelum loop sampai akhir semua file berubah buat dimasukin ke deskripsi PR.
 
 ---
 
@@ -37,44 +71,43 @@ Diimplementasikan pada [`SecurityAgentNodes.patch_generation_node`](file:///d:/p
 
 ```mermaid
 flowchart LR
-    WorkDir["work_dir (Repo Asli)"] -->|"Copy tanpa .git/node_modules/vendor"| Staging["Staging Dir (.sandbox_staging/uuid)"]
+    WorkDir["work_dir (Repo Asli)"] -->|"Copy tanpa .git / node_modules / vendor"| Staging["Staging Dir (.sandbox_staging/uuid)"]
     Staging -->|"Stage 1: --network bridge + --ignore-scripts"| Provision["Install Dependencies"]
     Provision -->|"Gagal (404 / conflict)"| Reflect["Reflection Loop (retry_count + 1)"]
     Provision -->|"Berhasil"| Verify["Stage 2: --network none (Test / Build / Syntax Fallback)"]
-    Verify -->|"Exit 0"| Clean["Cleanup Staging -> Human Approval"]
+    Verify -->|"Exit 0"| Clean["Hapus Staging -> Human Approval"]
     Verify -->|"Exit != 0"| Reflect
 ```
 
-### Mengapa Harus Two-Stage Staged Sandbox?
-Diimplementasikan pada [`DockerSandboxRunner`](file:///d:/projekanaja/security-auditing/agent-core/src/sandbox/docker_runner.py#L34-L459):
+### Kenapa Pakai Two-Stage Staged Sandbox?
+Kodenya ada di [`DockerSandboxRunner`](file:///d:/projekanaja/security-auditing/agent-core/src/sandbox/docker_runner.py#L34-L459):
 
-1. **Staging Copy Terisolasi (`_prepare_staging_dir` & `_cleanup_staging_dir`)**:
-   - Repo target disalin ke `/app/workspace/.sandbox_staging/<uuid>` (di luar `work_dir`, namun masih di volume yang dibagikan dengan Docker daemon via `--volumes-from security-agent-core`).
-   - Manfaat utamanya: `node_modules/`, `vendor/`, `.sandbox_venv/`, atau artifact build tidak pernah mengotori `work_dir`, sehingga `git add -A` saat membuat PR tidak akan pernah ikut meng-commit ratusan MB dependensi.
-   - Direktori staging selalu dihapus di blok `finally`.
-2. **Stage 1 — Dependency Provisioning (`network="bridge"`)**:
-   - Mengunduh paket yang baru diperbarui pada manifest hasil patch (`npm install --package-lock=false --no-audit --no-fund --ignore-scripts`, `pip install` ke `.sandbox_venv`, `composer update --no-scripts --no-plugins`, atau `go mod download`).
-   - **Keamanan**: Flag `--ignore-scripts` (npm) dan `--no-scripts --no-plugins` (composer) aktif secara default (`sandbox_ignore_install_scripts=True`) untuk mencegah eksekusi `postinstall` script berbahaya saat container terhubung jaringan.
-   - **Lockfile safety**: `--package-lock=false` dipakai agar `npm install` tidak gagal karena `package-lock.json` lama tidak cocok dengan versi baru di `package.json`.
-   - Jika Stage 1 gagal (misalnya versi package hasil halusinasi LLM mengembalikan `404 Not Found`), kegagalan **tidak** dianggap missing runner, melainkan diteruskan ke Reflection Loop (`stage_failed="stage1_install"`).
-3. **Stage 2 — Offline Verification (`network="none"`)**:
-   - Menjalankan unit test dengan jaringan dimatikan total (`--network none`) dan `CI=true` (mencegah test runner seperti Jest/Vitest masuk mode watch interaktif).
-   - **Fallback Build / Typecheck / Syntax Check (`sandbox_allow_build_fallback=True`)**: Jika repo belum memiliki test suite (`scripts.test` kosong atau `pytest` keluar dengan exit code `5` "0 tests collected"), runner melakukan pemeriksaan `npm run typecheck` / `npm run build` / `tsc --noEmit`, `python -m compileall -q .`, atau `php -l` agar error sintaks/API tetap terdeteksi.
+1. **Salin ke Folder Staging Terpisah (`_prepare_staging_dir` & `_cleanup_staging_dir`)**:
+   - Repo target disalin dulu ke folder sementara terisolasi di named volume `secbot_sandbox_staging` (`/sandbox_staging/run-<uuid>`, dengan fallback `/app/workspace/.sandbox_staging/<uuid>`), di luar `work_dir` repo asli. Karena pakai dedicated staging volume, container sandbox nggak ikut mewarisi mount sensitif (`.env`, `docker.sock`).
+   - Gunanya: `node_modules/`, `vendor/`, `.sandbox_venv/`, atau file hasil build nggak bakal nyampah di `work_dir`, jadi saat `git add -A` buat bikin PR, folder raksasa itu nggak bakal ikut ke-commit.
+   - Selesai atau error sekalipun, folder staging pasti dihapus di blok `finally`.
+2. **Stage 1 — Install Library (`network="bridge"`)**:
+   - Mengunduh paket sesuai manifest baru (`npm install --package-lock=false --no-audit --no-fund --ignore-scripts`, `pip install` ke `.sandbox_venv`, `composer update --no-scripts --no-plugins`, atau `go mod download`).
+   - **Pengaman**: Flag `--ignore-scripts` (npm) dan `--no-scripts --no-plugins` (composer) aktif by default (`sandbox_ignore_install_scripts=True`) supaya script `postinstall` nakal dari luar nggak ikut kejalanin waktu ada internet.
+   - **Aman sama Lockfile**: Pakai `--package-lock=false` biar `npm install` nggak ngambek gara-gara `package-lock.json` lama belum sinkron sama `package.json` yang baru diedit AI.
+   - Kalau Stage 1 gagal (misalnya AI ngarang versi yang mengembalikan `404 Not Found`), node `sandbox_verification` nggak men-skip-nya, tapi melemparnya ke Reflection Loop (`stage_failed="stage1_install"`).
+3. **Stage 2 — Tes Offline Total (`network="none"`)**:
+   - Menjalankan unit test dengan internet diputus total (`--network none`) dan `CI=true` (biar runner seperti Jest/Vitest nggak nunggu input interaktif).
+   - **Fallback Build / Typecheck / Syntax Check (`sandbox_allow_build_fallback=True`)**: Kalau repo belum punya unit test (`scripts.test` kosong atau `pytest` exit code `5` "0 tests collected"), runner otomatis ngejalanin `npm run typecheck` / `npm run build` / `tsc --noEmit`, `python -m compileall -q .`, atau `php -l` biar error API/sintaks tetap ketahuan.
 4. **Reflection Loop ([`reflection_and_retry_node`](file:///d:/projekanaja/security-auditing/agent-core/src/graph/nodes.py#L567-L575))**:
-   - Jika test atau install gagal dan `retry_count < max_retries`, error (`test_output`) diumpankan kembali ke prompt LLM pada iterasi berikutnya agar LLM memperbaiki patch berdasarkan bukti `stderr` nyata.
+   - Kalau test atau install gagal dan `retry_count < max_retries`, log error (`test_output`) dikirim balik ke prompt AI pada percobaan selanjutnya supaya AI betulin patch-nya berdasar bukti `stderr` asli.
 
 ---
 
-## 4. Batasan Jujur Sistem Saat Ini (Penting Saat Interview!)
+## 4. Keterbatasan yang Perlu Diakui Jujur Saat Interview
 
-- **Major Library Upgrade & Breaking Changes**: Untuk patch/minor upgrade, menaikkan versi pada file manifest umumnya aman. Namun apabila patch melibatkan *major version bump* yang mengubah signature API library, `patch_generation_node` saat ini hanya mengedit file target temuan (manifest) per item dan belum otomatis memigrasikan seluruh *call sites* di kode aplikasi (rencana pengembangannya menghubungkan `search_package_references` dari `ReachabilityAnalyzer` ke multi-file patcher).
+- **Major Library Upgrade & Breaking Changes**: Kalau cuma naik versi patch/minor, edit manifest biasanya langsung beres. Tapi kalau perbaikannya butuh *major version bump* yang ngubah cara panggil API library-nya, `patch_generation_node` saat ini baru ngedit file target temuannya (manifest) per item, belum otomatis nyari dan ngubah semua kode pemanggilnya (*call sites*) di folder aplikasi (pengembangan berikutnya bisa nyambungin daftar file referensi dari `ReachabilityAnalyzer` ke multi-file patcher).
 
 ---
 
-## Poin Kunci untuk Menjawab Pertanyaan Interview
+## Bekal Jawaban Interview
 
-- **Bagaimana menjaga agar container test yang menjalankan kode tidak tepercaya tetap aman dari serangan SSRF atau eksfiltrasi data?**
-  Eksekusi test/kode aplikasi di Stage 2 selalu memakai `--network none`, `--memory`, `--cpus`, `--pids-limit`, dan `--tmpfs /tmp`. Akses jaringan hanya diberikan pada Stage 1 untuk package manager dengan lifecycle scripts dimatikan (`--ignore-scripts` / `--no-scripts`).
-- **Bagaimana menangani halusinasi versi package oleh LLM?**
-  Stage 1 langsung menguji resolusi versi terhadap registry nyata; jika muncul `404 Not Found` atau dependency conflict, `sandbox_verification_node` mendeteksi `stage_failed == "stage1_install"` dan memaksa masuk Reflection Loop (bukan membypass verifikasi).
-
+- **Gimana menjaga supaya container test yang ngejalanin kode luar nggak bisa nyolong data atau kena SSRF?**
+  Di Stage 2, container selalu dikasih `--network none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, batas `--memory`, `--cpus`, `--pids-limit`, `--tmpfs /tmp`, dan hanya me-mount volume staging terisolasi (`secbot_sandbox_staging`). Internet cuma dibuka sebentar di Stage 1 khusus package manager dengan lifecycle scripts dimatikan (`--ignore-scripts` / `--no-scripts`).
+- **Gimana kalau AI halusinasi versi package yang nggak ada?**
+  Stage 1 langsung nyoba resolusi ke registry beneran; kalau keluar `404 Not Found` atau konflik dependensi, `sandbox_verification_node` ngecek `stage_failed == "stage1_install"` dan langsung masukin ke Reflection Loop (nggak di-bypass).

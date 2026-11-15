@@ -8,7 +8,7 @@ on:
 
 jobs:
   test-agent-core:
-    name: Run Unit Tests & Lint
+    name: Lint, Unit Tests & Compose Validation
     runs-on: ubuntu-latest
 
     steps:
@@ -24,9 +24,13 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install uv
-          uv pip install --system -r agent-core/requirements.txt pytest-asyncio pytest
+          uv pip install --system -r agent-core/requirements.txt pytest-asyncio pytest ruff
 
-      - name: Run Pytest Suite
+      - name: Run Ruff Static Checks
+        run: |
+          ruff check --select E9,F63,F7,F82 agent-core/src tests
+
+      - name: Run Unified Pytest Suite
         run: |
           python -m pytest tests/ -v
 

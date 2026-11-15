@@ -15,8 +15,10 @@ logger = logging.getLogger(__name__)
 
 github_router = APIRouter(prefix="/api/github", tags=["github"])
 
-# Tracks whether connection was established via OAuth or environment variable
+# Tracks whether connection was established via OAuth, manual token, or environment variable
 ACTIVE_AUTH_METHOD: Optional[str] = None
+# Prevents automatic env fallback reconnect after user explicitly disconnects
+DISCONNECTED_BY_USER: bool = False
 
 
 class ConnectTokenRequest(BaseModel):
@@ -46,8 +48,9 @@ def _get_persistent_token_paths() -> List[Path]:
 
 def _save_persistent_token(token: str, method: str = "oauth"):
     """Persist active token to mounted disk storage so it survives container rebuilds."""
-    global ACTIVE_AUTH_METHOD
+    global ACTIVE_AUTH_METHOD, DISCONNECTED_BY_USER
     ACTIVE_AUTH_METHOD = method
+    DISCONNECTED_BY_USER = False
     for p in _get_persistent_token_paths():
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -58,8 +61,9 @@ def _save_persistent_token(token: str, method: str = "oauth"):
 
 def _clear_persistent_token():
     """Remove persisted token files across all volumes."""
-    global ACTIVE_AUTH_METHOD
+    global ACTIVE_AUTH_METHOD, DISCONNECTED_BY_USER
     ACTIVE_AUTH_METHOD = None
+    DISCONNECTED_BY_USER = True
     for p in _get_persistent_token_paths():
         if p.exists():
             try:
@@ -69,13 +73,11 @@ def _clear_persistent_token():
 
 
 def _scan_env_file_for_token() -> Optional[str]:
-    """Scan candidate .env paths for GITHUB_TOKEN."""
+    """Scan host/app .env paths for GITHUB_TOKEN when explicitly reloaded."""
     candidates = [
-        Path("/app/workspace/.env"),
         Path("/app/.env"),
         Path(".env"),
         Path("/opt/agent-core/.env"),
-        Path("../.env")
     ]
     for env_path in candidates:
         if env_path.exists():
@@ -92,13 +94,18 @@ def _scan_env_file_for_token() -> Optional[str]:
 
 
 def _get_active_token() -> Optional[str]:
-    """Retrieve active GitHub token from settings, environ, persistent disk file, or .env file."""
+    """Retrieve active GitHub token from runtime env/settings or persisted OAuth/session file."""
     global ACTIVE_AUTH_METHOD
-    token = getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
-    if token and token != "ghp_your_github_token_here":
-        return token
+    if DISCONNECTED_BY_USER:
+        return None
 
-    # Check persistent disk file in mounted session volume
+    token = getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
+    if token and token.strip() and token != "ghp_your_github_token_here":
+        if not ACTIVE_AUTH_METHOD:
+            ACTIVE_AUTH_METHOD = "env"
+        return token.strip()
+
+    # Check persistent disk file in mounted session volume (OAuth / manual UI login)
     for p in _get_persistent_token_paths():
         if p.exists():
             try:
@@ -112,13 +119,6 @@ def _get_active_token() -> Optional[str]:
             except Exception as e:
                 logger.warning(f"Failed to read persistent token from {p}: {e}")
 
-    file_token = _scan_env_file_for_token()
-    if file_token:
-        settings.github_token = file_token
-        os.environ["GITHUB_TOKEN"] = file_token
-        if not ACTIVE_AUTH_METHOD:
-            ACTIVE_AUTH_METHOD = "env"
-        return file_token
     return None
 
 
@@ -135,7 +135,7 @@ async def get_github_status() -> Dict[str, Any]:
             "connected": False,
             "oauth_configured": oauth_configured,
             "auth_method": None,
-            "message": "GitHub not connected. Sign in with GitHub or set GITHUB_TOKEN in your .env file."
+            "message": "GitHub not connected. Please sign in with your GitHub account."
         }
 
     headers = {
@@ -149,7 +149,7 @@ async def get_github_status() -> Dict[str, Any]:
             res = await client.get("https://api.github.com/user", headers=headers)
             if res.status_code == 200:
                 data = res.json()
-                auth_method = ACTIVE_AUTH_METHOD or "env"
+                auth_method = ACTIVE_AUTH_METHOD or "oauth"
                 return {
                     "connected": True,
                     "oauth_configured": oauth_configured,
@@ -267,9 +267,10 @@ async def github_oauth_callback(
 @github_router.post("/reload-env")
 async def reload_github_env() -> Dict[str, Any]:
     """Force re-read GITHUB_TOKEN from .env file without container restart."""
-    global ACTIVE_AUTH_METHOD
+    global ACTIVE_AUTH_METHOD, DISCONNECTED_BY_USER
     token = _scan_env_file_for_token()
     if token:
+        DISCONNECTED_BY_USER = False
         settings.github_token = token
         os.environ["GITHUB_TOKEN"] = token
         ACTIVE_AUTH_METHOD = "env"
@@ -281,8 +282,9 @@ async def reload_github_env() -> Dict[str, Any]:
         return await get_github_status()
     else:
         return {
+            "connected": False,
             "status": "not_found",
-            "message": "No GITHUB_TOKEN found in .env file."
+            "message": "GitHub not connected. Please sign in with your GitHub account."
         }
 
 

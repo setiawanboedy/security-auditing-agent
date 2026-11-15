@@ -1,9 +1,11 @@
 import uuid
+import re
 import logging
 import asyncio
 from typing import Dict, Any, Optional, List
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, BackgroundTasks, HTTPException
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ..schemas.state import SecurityAgentState, VulnerabilityItem
@@ -18,6 +20,13 @@ from ..db.schedule_db import (
     get_active_scheduled_repositories,
     save_scheduled_repositories,
     update_repo_last_scan
+)
+from .auth import (
+    AUTH_COOKIE_NAME,
+    PUBLIC_EXEMPT_PATHS,
+    extract_http_token,
+    get_configured_auth_token,
+    is_valid_auth_token,
 )
 from .terminal import terminal_router
 from .dashboard import dashboard_router
@@ -49,6 +58,30 @@ app = FastAPI(
     description="LangGraph-powered Autonomous Security Auditing & Auto-Remediation Bot",
     lifespan=lifespan
 )
+
+
+@app.middleware("http")
+async def dashboard_auth_middleware(request: Request, call_next):
+    """Enforce DASHBOARD_AUTH_TOKEN on HTTP routes when configured."""
+    token = get_configured_auth_token()
+    if token and request.url.path not in PUBLIC_EXEMPT_PATHS:
+        candidate = extract_http_token(request)
+        if not is_valid_auth_token(candidate):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized: valid DASHBOARD_AUTH_TOKEN required"},
+            )
+    response = await call_next(request)
+    if token and request.query_params.get("token") and is_valid_auth_token(request.query_params.get("token")):
+        response.set_cookie(
+            key=AUTH_COOKIE_NAME,
+            value=token,
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+    return response
+
 
 # Include Dashboard, Web Terminal, and GitHub routers
 app.include_router(dashboard_router)

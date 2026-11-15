@@ -82,4 +82,47 @@ def test_github_token_disk_persistence(tmp_path, monkeypatch):
     assert not test_file.exists()
 
 
+def test_github_status_empty_env_does_not_fallback_to_env_file_or_message(tmp_path, monkeypatch):
+    import src.api.github_routes as gh_routes
+    from src.config import settings
+
+    # Simulate an unrelated .env file on disk while active GITHUB_TOKEN is empty
+    env_dir = tmp_path / "app"
+    env_dir.mkdir(parents=True, exist_ok=True)
+    (env_dir / ".env").write_text("GITHUB_TOKEN=ghp_should_not_autoload\n", encoding="utf-8")
+
+    monkeypatch.setattr(settings, "github_token", "")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(gh_routes, "_get_persistent_token_paths", lambda: [tmp_path / "no_token"])
+    monkeypatch.setattr(gh_routes, "DISCONNECTED_BY_USER", False)
+    monkeypatch.setattr(gh_routes, "ACTIVE_AUTH_METHOD", None)
+
+    response = client.get("/api/github/status")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["connected"] is False
+    assert data["auth_method"] is None
+    assert "sign in with your GitHub account" in data["message"]
+    assert ".env" not in data["message"]
+
+
+def test_github_disconnect_stays_disconnected_even_if_env_token_exists(monkeypatch, tmp_path):
+    import src.api.github_routes as gh_routes
+    from src.config import settings
+
+    monkeypatch.setattr(gh_routes, "_get_persistent_token_paths", lambda: [tmp_path / "github_token"])
+    monkeypatch.setattr(settings, "github_token", "ghp_initial_env_token")
+
+    disc = client.post("/api/github/disconnect")
+    assert disc.status_code == 200
+
+    status_res = client.get("/api/github/status")
+    assert status_res.status_code == 200
+    assert status_res.json()["connected"] is False
+    assert ".env" not in status_res.json()["message"]
+
+    # Clean up state for any subsequent tests
+    monkeypatch.setattr(gh_routes, "DISCONNECTED_BY_USER", False)
+
+
 

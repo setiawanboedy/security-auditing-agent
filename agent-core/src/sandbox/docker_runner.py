@@ -51,6 +51,7 @@ class DockerSandboxRunner:
         ignore_install_scripts: Optional[bool] = None,
         allow_build_fallback: Optional[bool] = None,
         staging_base_dir: Optional[str] = None,
+        staging_volume: Optional[str] = None,
     ):
         self.memory_limit = memory_limit or settings.sandbox_memory_limit
         self.cpu_limit = cpu_limit if cpu_limit is not None else settings.sandbox_cpu_limit
@@ -77,7 +78,8 @@ class DockerSandboxRunner:
             if allow_build_fallback is None
             else allow_build_fallback
         )
-        self.staging_base_dir = staging_base_dir
+        self.staging_base_dir = staging_base_dir or settings.sandbox_staging_dir
+        self.staging_volume = staging_volume if staging_volume is not None else settings.sandbox_staging_volume
 
     def _node_install_command(self) -> List[str]:
         cmd = ["npm", "install", "--package-lock=false", "--no-audit", "--no-fund"]
@@ -332,6 +334,19 @@ class DockerSandboxRunner:
         if staging_dir and os.path.exists(staging_dir):
             shutil.rmtree(staging_dir, ignore_errors=True)
 
+    def _uses_dedicated_staging_volume(self, work_dir: str) -> Optional[str]:
+        """Return staging mount root if work_dir lives inside an isolated named staging volume."""
+        if not self.staging_volume or not self.staging_base_dir:
+            return None
+        try:
+            abs_base = os.path.abspath(self.staging_base_dir)
+            abs_work = os.path.abspath(work_dir)
+            if os.path.commonpath([abs_work, abs_base]) == abs_base:
+                return self.staging_base_dir
+        except ValueError:
+            pass
+        return None
+
     def _build_docker_args(
         self,
         work_dir: str,
@@ -354,6 +369,8 @@ class DockerSandboxRunner:
             mem,
             f"--cpus={self.cpu_limit}",
             f"--pids-limit={self.pids_limit}",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges:true",
             "--tmpfs",
             "/tmp",
         ]
@@ -363,7 +380,11 @@ class DockerSandboxRunner:
                 args.extend(["-e", f"{k}={v}"])
 
         if self._is_running_in_container():
-            args.extend(["--volumes-from", container_name, "-w", work_dir])
+            staging_mount = self._uses_dedicated_staging_volume(work_dir)
+            if staging_mount:
+                args.extend(["-v", f"{self.staging_volume}:{staging_mount}:rw", "-w", work_dir])
+            else:
+                args.extend(["--volumes-from", container_name, "-w", work_dir])
         else:
             args.extend(["-v", f"{work_dir}:/app:rw", "-w", "/app"])
 

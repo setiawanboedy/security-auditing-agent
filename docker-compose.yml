@@ -80,6 +80,10 @@ services:
       - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET}
       - GITHUB_OAUTH_REDIRECT_URI=${GITHUB_OAUTH_REDIRECT_URI:-http://localhost:8000/api/github/oauth/callback}
       - WORKSPACE_PATH=/app/workspace
+      - SANDBOX_STAGING_DIR=${SANDBOX_STAGING_DIR:-/sandbox_staging}
+      - SANDBOX_STAGING_VOLUME=${SANDBOX_STAGING_VOLUME:-secbot_sandbox_staging}
+      - DASHBOARD_AUTH_TOKEN=${DASHBOARD_AUTH_TOKEN:-}
+      - ENABLE_WEB_TERMINAL=${ENABLE_WEB_TERMINAL:-true}
       - RUNNING_IN_DOCKER=true
       - CONTAINER_NAME=security-agent-core
       - N8N_WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://n8n:5678/webhook}
@@ -89,6 +93,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./workspace:/app/workspace
+      - sandbox_staging:/sandbox_staging
       - ./.gemini-session:/root/.gemini
       - ./.gemini-session:/app/workspace/.gemini
       - ./.gemini-session/keyrings:/root/.local/share/keyrings
@@ -190,3 +195,5 @@ networks:
 volumes:
   pgdata:
   redisdata:
+  sandbox_staging:
+    name: secbot_sandbox_staging
