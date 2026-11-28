@@ -1,36 +1,36 @@
 # Langkah 1: Arsitektur Sistem, Infrastruktur, DooD, Database & Deploy
 
-## 1. Susunan Layanan Docker (`docker-compose.yml`)
+## 1. Susunan Layanan Docker Produksi (`docker-compose.prod.yml`)
 
-Semua layanan jalan bareng pakai container yang diatur di [`docker-compose.yml`](file:///d:/projekanaja/security-auditing/docker-compose.yml):
+Di produksi (VPS **1 vCPU / 2 GB RAM**), stack utama diatur lewat [`docker-compose.prod.yml`](file:///d:/projekanaja/security-auditing/docker-compose.prod.yml) dengan pendekatan **image pre-built dari GHCR** + **Cloudflare Tunnel (`universal`)**, tanpa perlu build ulang atau menjalankan Traefik/service berat yang tidak terpakai:
 
 ```mermaid
 flowchart LR
-    User["User / Webhook / Scheduler"] --> Traefik["Traefik Reverse Proxy (80/443)"]
-    Traefik --> AgentCore["security-agent-core (FastAPI + LangGraph :8000)"]
-    Traefik --> N8N["n8n Orchestrator (:5678)"]
+    User["User / Browser"] --> CF["Cloudflare Tunnel (cloudflared-tunnel)"]
+    CF -->|"network: universal"| AgentCore["security-agent-core (:8000, mem 768m, cpu 0.85)"]
     AgentCore --> DockerSock["Host Docker Socket (/var/run/docker.sock)"]
-    AgentCore --> LiteLLM["LiteLLM Proxy (:4000)"]
-    LiteLLM --> Ollama["Ollama Local Fallback (profile ollama :11434)"]
-    LiteLLM --> Redis["Redis (:6379)"]
-    AgentCore --> Postgres["PostgreSQL + pgvector (:5432)"]
-    AgentCore --> N8N
+    AgentCore --> Postgres["PostgreSQL + pgvector (:5432, mem 256m)"]
+    AgentCore --> Redis["Redis (:6379, mem 96m)"]
     AgentCore --> GitHub["GitHub REST API & Git"]
-    AgentCore --> Telegram["Telegram Bot API"]
+    AgentCore --> Telegram["Telegram Bot API (long-polling)"]
+    AgentCore -.->|"profile: litellm (opsional)"| LiteLLM["LiteLLM Proxy (:4000)"]
+    LiteLLM -.->|"profile: ollama (opsional)"| Ollama["Ollama Local (:11434)"]
+    AgentCore -.->|"profile: n8n (opsional)"| N8N["n8n Orchestrator (:5678, localhost only)"]
 ```
 
-### Pembagian Network Docker
-- `edge-network`: Jalur luar yang nyambungin `traefik` ke layanan web yang bisa dibuka user (`security-agent-core`, `n8n`).
-- `internal-network`: Jalur privat di dalam server buat komunikasi antar backend (`security-agent-core`, `litellm`, `ollama`, `postgres`, `redis`, `n8n`).
+*(Untuk development lokal atau VPS yang memakai **Traefik + Let's Encrypt TLS** dengan build langsung dari source, tetap tersedia [`docker-compose.yml`](file:///d:/projekanaja/security-auditing/docker-compose.yml)).*
 
-### Tugas Tiap Container
-1. **`security-agent-core`**: Otak utamanya. Jalanin Dashboard Web (FastAPI), alur LangGraph, Trivy & Semgrep CLI, bot Telegram (long-polling), scheduler scan berkala, plus manggil Docker sandbox.
-2. **`litellm`**: Proxy gerbang AI. Tugasnya nyambungin dan otomatis mindahin ke AI cadangan (Gemini, Claude, OpenAI, Ollama) sesuai aturan di [`litellm-config.yaml`](file:///d:/projekanaja/security-auditing/litellm-config.yaml).
-3. **`ollama`**: AI lokal yang jalan di server sendiri (profile opsional `ollama`, misalnya `qwen2.5-coder:14b` / `7b`) buat jaga-jaga kalau API AI cloud lagi limit atau mati.
-4. **`postgres`**: Database buat nyimpan riwayat scan, detail temuan, token login OAuth/GitHub, dan daftar repo terjadwal.
-5. **`redis`**: Dipakai LiteLLM buat ngecek rate-limit dan atur routing antrean request AI.
-6. **`n8n`**: Mesin workflow tambahan (opsional) kalau pakai mode persetujuan via webhook (`strict_hitl_open_pr`).
-7. **`traefik`**: Reverse proxy HTTPS/HTTP otomatis (urus sertifikat SSL Let's Encrypt) buat jalur masuk domain produksi.
+### Pembagian Network Docker
+- `universal` (`external: true`): Network bersama untuk container `cloudflared-tunnel` dan `security-agent-core` sehingga trafik publik masuk aman lewat Cloudflare Zero Trust Tunnel tanpa membuka port `8000` ke internet.
+- `internal-network`: Jalur privat di dalam server buat komunikasi antar backend (`security-agent-core`, `postgres`, `redis`, serta service opsional `litellm`, `ollama`, `n8n`).
+
+### Tugas Tiap Container & Profil Hemat Resource
+1. **`security-agent-core`**: Otak utamanya (`ghcr.io/setiawanboedy/security-auditing-agent-core:latest`, dibatasi `768m` RAM / `0.85` CPU). Jalanin Dashboard Web (FastAPI), alur LangGraph, Trivy `v0.76.2` & Semgrep CLI, bot Telegram (long-polling), built-in `CronScheduler`, plus manggil Docker sandbox.
+2. **`postgres`**: Database (`pgvector/pgvector:pg16`, dibatasi `256m` RAM, `shared_buffers=128MB`) buat nyimpan riwayat scan, detail temuan, token login OAuth/GitHub, daftar repo terjadwal, dan konfigurasi cron.
+3. **`redis`**: Cache/antrean ringan (`redis:7-alpine`, dibatasi `96m` RAM / `--maxmemory 64mb`).
+4. **`litellm` *(profile `litellm`)*:** Proxy gerbang AI ([`litellm-config.yaml`](file:///d:/projekanaja/security-auditing/litellm-config.yaml)). Otomatis dinyalakan **hanya** jika `LLM_PROVIDER=litellm` (atau `--with-litellm`); jika pakai `LLM_PROVIDER=agy`, tidak dijalankan sehingga menghemat ~500 MB RAM.
+5. **`n8n` *(profile `n8n`)*:** Mesin workflow opsional (port `127.0.0.1:5678`, dibatasi `384m` RAM / `NODE_OPTIONS=--max-old-space-size=256`). Karena cron & Telegram sudah ada langsung di `security-agent-core`, secara default `ENABLE_N8N=false`.
+6. **`ollama` *(profile `ollama`)*:** AI lokal opsional untuk fallback offline (bisa diaktifkan dengan `--with-ollama`).
 
 ---
 
@@ -137,6 +137,15 @@ erDiagram
         timestamp last_scanned_at
         varchar last_status
     }
+
+    scheduler_config {
+        varchar id PK
+        boolean enabled
+        varchar cron_expr
+        varchar timezone
+        timestamp last_run_at
+        varchar last_run_status
+    }
 ```
 
 ### B. Simpan di Memori + DB dengan [`StepLogger`](file:///d:/projekanaja/security-auditing/agent-core/src/graph/step_logger.py)
@@ -146,21 +155,28 @@ Supaya Dashboard bisa nampilin log berjalan ala GitHub Actions secara real-time 
 
 ---
 
-## 4. Deploy ke Server Produksi Pakai Satu Script ([`deploy.sh`](file:///d:/projekanaja/security-auditing/deploy.sh))
+## 4. Build di GitHub & Deploy Idempotent di VPS ([`deploy-prod.sh`](file:///d:/projekanaja/security-auditing/deploy-prod.sh))
 
-Biar nggak ribet setup manual di VPS (Ubuntu/Debian), [`deploy.sh`](file:///d:/projekanaja/security-auditing/deploy.sh) mengurus semuanya dari satu file:
-- **Perintah yang ada**: `deploy` (default), `update` (`git pull --ff-only` + rebuild), `status`, `logs`, `restart`, `backup` (`pg_dump` gzip ke `./backups/`), dan `down`.
-- **Auto-Secret & Validasi `.env`**: Kalau `.env` belum ada, otomatis copy dari `.env.example` dan generate password acak buat Postgres, n8n, serta `LITELLM_MASTER_KEY` dengan hak akses `600`. Script bakal nolak jalan kalau secret masih berupa placeholder (kecuali dikasih `--allow-insecure`).
-- **Tutup Celah Port Docker vs UFW**: Di Linux, port yang di-publish Docker (`8000`, `5678`) bisa nembus firewall UFW. Jadi script bikin file `docker-compose.prod.override.yml` (pakai `!override` buat Compose >= 2.24) supaya port admin cuma nempel di `127.0.0.1`, sedangkan akses dari luar wajib lewat Traefik (`80`/`443`).
-- **Aturan Domain vs IP**: Kalau `--domain` diisi nama domain, n8n dapet subdomain `n8n.<domain>`; kalau diisi IP VPS doang, n8n dibikin privat (buka lewat SSH tunnel port `5678`) karena Traefik nggak bisa naruh dua router di satu IP yang sama.
+Alur produksi mengikuti pola CI-build -> GHCR -> VPS pull tanpa membebani CPU/RAM VPS dengan build image di server:
+
+1. **Build di GitHub Actions ([`docker-build.yml`](file:///d:/projekanaja/security-auditing/.github/workflows/docker-build.yml))**:
+   - Otomatis terpicu saat push ke branch `master`/`main` (atau manual `workflow_dispatch`), membangun [`agent-core/Dockerfile`](file:///d:/projekanaja/security-auditing/agent-core/Dockerfile) (dengan cache GHA dan pengecualian [`.dockerignore`](file:///d:/projekanaja/security-auditing/agent-core/.dockerignore)), lalu mem-push ke `ghcr.io/setiawanboedy/security-auditing-agent-core:latest` dan `:<sha>`.
+2. **Deploy Idempotent di VPS ([`deploy-prod.sh`](file:///d:/projekanaja/security-auditing/deploy-prod.sh))**:
+   - **Auto-Secret & Proteksi Produksi**: Jika `.env` belum ada, menyalin `.env.example`, membuat secret acak (`POSTGRES_PASSWORD`, `N8N_BASIC_AUTH_PASSWORD`, `N8N_ENCRYPTION_KEY`, `LITELLM_MASTER_KEY`, `DASHBOARD_AUTH_TOKEN`, `N8N_CALLBACK_SECRET`, `TELEGRAM_WEBHOOK_SECRET`), mengatur `ENABLE_WEB_TERMINAL=false`, dan mengunci izin file `600`.
+   - **Pull Idempotent (Hemat Bandwidth & Waktu)**:
+     - Base image (`postgres`, `redis`, serta service opsional bila diaktifkan) hanya di-pull jika belum ada di Docker lokal (`--pull-all` untuk memaksa pull ulang, `--no-pull` untuk mode offline).
+     - Image `security-agent-core` dicek digest remote GHCR-nya terlebih dahulu (`get_ghcr_remote_digest`): jika sama dengan `RepoDigests` lokal, `pull` dilewati; jika pull default GHCR gagal karena kredensial Docker lokal kadaluarsa, otomatis fallback ke pull anonim sementara (`DOCKER_CONFIG` temporary).
+   - **Cloudflare Tunnel & Network `universal`**: Otomatis membuat network external `universal`, menyalakan/menghubungkan container `cloudflared-tunnel` jika `CLOUDFLARE_TUNNEL_TOKEN` diisi, dan langsung memvalidasi kesiapan `postgres` serta endpoint `/health`.
+   - **Tutup Celah Port Docker vs UFW**: Di Linux, port Docker yang dipublish ke `0.0.0.0` menembus UFW. Karena itu [`docker-compose.prod.yml`](file:///d:/projekanaja/security-auditing/docker-compose.prod.yml) mengikat semua port lokal (`8000`, `5678`, `11434`) langsung ke `127.0.0.1` — trafik publik hanya lewat Cloudflare Tunnel (`http://security-agent-core:8000`).
+   - **Alternatif Traefik / Maintenance**: [`deploy.sh`](file:///d:/projekanaja/security-auditing/deploy.sh) tetap tersedia untuk perintah `status`, `logs`, `restart`, `backup` (`pg_dump` gzip ke `./backups/`), `down`, maupun mode `--prod` atau mode Traefik (`docker-compose.yml` + `docker-compose.prod.override.yml`).
 
 ---
 
 ## Bekal Jawaban Interview
 
-- **Kenapa pilih Docker-outside-of-Docker (`--volumes-from`) dibanding Docker-in-Docker (`privileged`)?**
-  DooD nggak butuh mode `--privileged` yang berisiko jebol ke kernel host, nggak kena overhead storage berlapis, dan langsung pakai cache image Docker host jadi eksekusi container sandbox jauh lebih cepat.
+- **Kenapa pilih Docker-outside-of-Docker (`secbot_sandbox_staging`) dibanding Docker-in-Docker (`privileged`)?**
+  DooD nggak butuh mode `--privileged` yang berisiko jebol ke kernel host, nggak kena overhead storage berlapis, dan langsung pakai cache image Docker host jadi eksekusi container sandbox jauh lebih cepat — ditambah isolasi named volume supaya `.env` dan socket Docker agen tidak terbaca oleh container sandbox.
 - **Gimana menjaga status pipeline nggak hilang kalau server restart?**
-  State eksekusi (`steps`, `detected_vulns`, `pr_url`) selalu di-persist ke kolom JSONB di tabel `pipeline_runs` PostgreSQL, jadi histori UI dan tombol callback Telegram tetap jalan normal setelah restart.
-- **Gimana ngamanin port internal Docker di server VPS?**
-  Lewat `docker-compose.prod.override.yml`, port `8000`, `5678`, dan `11434` diikat ke `127.0.0.1` supaya nggak bisa diakses langsung dari internet lewat celah iptables Docker; publik cuma masuk lewat Traefik (`80`/`443`).
+  State eksekusi (`steps`, `detected_vulns`, `pr_url`) dan jadwal cron (`scheduler_config`) selalu di-persist ke PostgreSQL, jadi histori UI, cron, dan tombol callback Telegram tetap jalan normal setelah restart.
+- **Gimana ngamanin port internal Docker dan menghemat resource di VPS 1 vCPU / 2 GB RAM?**
+  Semua port admin di `docker-compose.prod.yml` diikat ke `127.0.0.1` sementara akses publik lewat Cloudflare Tunnel di network `universal`. Service berat seperti `litellm`, `n8n`, dan `ollama` dipindah ke profile opsional (cron & Telegram sudah built-in di `agent-core`), plus pembatasan `mem_limit`/`cpus` agar tidak memicu OOM atau swap thrashing.

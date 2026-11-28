@@ -48,7 +48,7 @@ Secara default `sandbox_ignore_install_scripts=True`, jadi Stage 1 selalu nambah
 
 ### 6. "Gimana ngamanin port Docker dan dashboard/terminal di VPS produksi?"
 **Poin Jawaban:**
-Di Ubuntu/Debian, Docker memodifikasi `iptables` langsung sehingga `ports: "8000:8000"` tetap kebuka ke internet walaupun UFW nyala. Karena itu [`deploy.sh`](file:///d:/projekanaja/security-auditing/deploy.sh) otomatis bikin `docker-compose.prod.override.yml` pakai tag `!override` buat ngikat port `8000`, `5678`, dan `11434` ke `127.0.0.1` saja. Publik cuma bisa masuk lewat Traefik (`80`/`443`) dan SSH (`22`). Selain itu, Dashboard & Web Terminal (`/ws/terminal`) bisa dikunci dengan `DASHBOARD_AUTH_TOKEN` ([`auth.py`](file:///d:/projekanaja/security-auditing/agent-core/src/api/auth.py)), plus script-nya otomatis bikin secret acak `.env` (izin `600`) dan nyediain perintah `backup` pakai `pg_dump`.
+Di Ubuntu/Debian, Docker memodifikasi `iptables` langsung sehingga `ports: "8000:8000"` tetap kebuka ke internet walaupun UFW nyala. Karena itu di stack produksi [`docker-compose.prod.yml`](file:///d:/projekanaja/security-auditing/docker-compose.prod.yml), semua port lokal (`8000`, `5678`, `11434`) langsung diikat ke `127.0.0.1` dan akses publik hanya lewat **Cloudflare Tunnel (`cloudflared-tunnel`)** di network `universal` (atau jika memakai mode Traefik di [`deploy.sh`](file:///d:/projekanaja/security-auditing/deploy.sh), lewat `docker-compose.prod.override.yml`). Selain itu, Dashboard, API, dan Web Terminal (`/ws/terminal`) dikunci dengan `DASHBOARD_AUTH_TOKEN` ([`auth.py`](file:///d:/projekanaja/security-auditing/agent-core/src/api/auth.py)), webhook dilindungi `N8N_CALLBACK_SECRET` / `TELEGRAM_WEBHOOK_SECRET`, Web Terminal dimatikan by default di produksi (`ENABLE_WEB_TERMINAL=false`), [`deploy-prod.sh`](file:///d:/projekanaja/security-auditing/deploy-prod.sh) otomatis membuat secret acak `.env` (izin `600`), dan OAuth GitHub menggunakan state cookie CSRF serta grant revocation saat logout.
 
 ---
 
@@ -73,6 +73,15 @@ Kalau ditanya: *"Ceritain bug paling tricky yang pernah kamu debug di sistem ini
 - **Kejadiannya**: Repo yang punya banyak CVE bikin agent nge-push satu branch dan PR terpisah per CVE di file `package.json` yang sama, jadinya API GitHub penuh dan PR-nya bentrok satu sama lain.
 - **Solusinya**: Diubah ke **Bundled Remediation**: remap lockfile ke manifest, deduplikasi, edit bertumpuk (*stacked edits*) di file target yang sama (maks `10` per batch), lalu kirim satu PR gabungan berisi tabel daftar semua isu yang beres.
 
+### Kasus 4: VPS 1 vCPU / 2 GB RAM Mentok CPU 100% & Sandbox Exit Code 125
+- **Kejadiannya**: Saat deploy pertama di VPS 1 vCPU / 2 GB RAM, CPU mentok 100%, lalu saat sandbox jalan muncul `docker: Error response from daemon: range of CPUs is from 0.01 to 1.00, as there are only 1 CPUs available` (exit code `125`).
+- **Akar Masalah**:
+  1. `litellm` dan `n8n` ikut nyala paralel bareng `postgres`, `redis`, dan `security-agent-core`, memicu OOM/swap thrashing pada RAM 2 GB — padahal `LLM_PROVIDER=agy` nggak pakai `litellm` dan bot Telegram sudah built-in di `agent-core`.
+  2. Nilai `SANDBOX_CPU_LIMIT=1.5` di `.env` melebihi 1 CPU yang tersedia di VPS sehingga `docker run --cpus=1.5` ditolak daemon.
+- **Solusinya**:
+  1. Memindahkan `litellm` & `n8n` ke profile opsional di `docker-compose.prod.yml` dengan limit `mem_limit`/`cpus`, serta memindahkan fungsi cron ke built-in `CronScheduler` di `agent-core`.
+  2. Menambahkan `_effective_cpu_limit()` di `DockerSandboxRunner` untuk otomatis meng-clamp `--cpus` ke `os.cpu_count()` host.
+
 ---
 
 ## Peta Cepat Semua Dokumen & Grafik
@@ -81,7 +90,7 @@ Kalau ditanya: *"Ceritain bug paling tricky yang pernah kamu debug di sistem ini
 | :--- | :--- |
 | Selayang Pandang Pemula, Glosarium, Tur UI & Peta Folder | [`00-selayang-pandang-pemula.md`](file:///d:/projekanaja/security-auditing/docs/study-guide/00-selayang-pandang-pemula.md) |
 | End-to-End Sequence Diagram & Ringkasan 30 Detik | [`README.md`](file:///d:/projekanaja/security-auditing/docs/study-guide/README.md) |
-| Topologi Microservices, Skema DooD (`secbot_sandbox_staging`), ERD Database & `deploy.sh` | [`01-architecture-and-infrastructure.md`](file:///d:/projekanaja/security-auditing/docs/study-guide/01-architecture-and-infrastructure.md) |
+| Topologi Produksi GHCR/Cloudflare, Skema DooD (`secbot_sandbox_staging`), ERD Database & `deploy-prod.sh` | [`01-architecture-and-infrastructure.md`](file:///d:/projekanaja/security-auditing/docs/study-guide/01-architecture-and-infrastructure.md) |
 | State Machine LangGraph (7 Node) & Flowchart `ReachabilityAnalyzer` | [`02-langgraph-pipeline-and-scanners.md`](file:///d:/projekanaja/security-auditing/docs/study-guide/02-langgraph-pipeline-and-scanners.md) |
 | Routing Failover LiteLLM, Alur `patch_generation_node` & Two-Stage Sandbox | [`03-llm-patching-and-two-stage-sandbox.md`](file:///d:/projekanaja/security-auditing/docs/study-guide/03-llm-patching-and-two-stage-sandbox.md) |
-| Sequence Diagram Dua Mode HITL & Arsitektur Dual-Client Telegram | [`04-hitl-github-pr-and-telegram.md`](file:///d:/projekanaja/security-auditing/docs/study-guide/04-hitl-github-pr-and-telegram.md) |
+| Sequence Diagram Dua Mode HITL, Arsitektur Dual-Client Telegram, GitHub Logout & Built-in Cron | [`04-hitl-github-pr-and-telegram.md`](file:///d:/projekanaja/security-auditing/docs/study-guide/04-hitl-github-pr-and-telegram.md) |

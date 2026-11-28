@@ -810,6 +810,22 @@
                                     <span x-text="isStopping ? 'Stopping...' : 'Stop Pipeline'"></span>
                                 </button>
 
+                                <!-- Rerun Pipeline Button -->
+                                <button type="button"
+                                        x-show="activeRun && activeRun.status !== 'RUNNING' && activeRun.status !== 'QUEUED'"
+                                        x-cloak
+                                        @click="rerunPipeline(activeRun.run_id)"
+                                        :disabled="isRerunning"
+                                        class="bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 text-xs font-medium px-3 py-1 rounded-full transition flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                                        title="Re-run this repository audit">
+                                    <svg x-show="!isRerunning" class="w-3 h-3 text-blue-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
+                                        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                                    </svg>
+                                    <svg x-show="isRerunning" class="animate-spin w-3 h-3 text-blue-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
+                                    <span x-text="isRerunning ? 'Re-running...' : 'Rerun'"></span>
+                                </button>
+
                                 <!-- Delete Single Run Button -->
                                 <button type="button"
                                         x-show="activeRun && activeRun.status !== 'RUNNING' && activeRun.status !== 'QUEUED'"
@@ -1005,6 +1021,7 @@
                 },
                 isDispatching: false,
                 isStopping: false,
+                isRerunning: false,
                 scanNotification: '',
 
                 auditTab: 'single',
@@ -1499,6 +1516,29 @@
                     }).catch(err => {
                         console.error('Failed to copy logs: ', err);
                     });
+                },
+
+                async rerunPipeline(runId) {
+                    if (!runId || this.isRerunning) return;
+                    this.isRerunning = true;
+                    try {
+                        const res = await fetch(`/api/scan/${runId}/rerun`, { method: 'POST' });
+                        const data = await res.json();
+                        if (res.ok && data.run_id) {
+                            this.activeRunId = data.run_id;
+                            localStorage.setItem('lastActiveRunId', data.run_id);
+                            this.expandedSteps = {};
+                            this.scanNotification = `Re-running ${data.repo_name || 'repository'} as ${data.run_id}.`;
+                            await this.fetchRuns();
+                        } else {
+                            alert(data.detail || 'Failed to rerun pipeline');
+                        }
+                    } catch (e) {
+                        console.error('Failed to rerun pipeline:', e);
+                        alert('Failed to rerun pipeline: ' + e.message);
+                    } finally {
+                        this.isRerunning = false;
+                    }
                 },
 
                 async deleteRun(runId) {

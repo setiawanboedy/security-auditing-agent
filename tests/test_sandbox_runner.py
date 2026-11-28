@@ -330,3 +330,14 @@ async def test_sandbox_exec_container_force_removes_container_on_timeout():
     mock_rm.assert_awaited_once()
     assert mock_rm.call_args[0][0].startswith("secbot-sbx-")
 
+
+def test_sandbox_clamps_cpu_limit_to_available_host_cpus():
+    runner = DockerSandboxRunner(cpu_limit=1.5)
+    with patch("src.sandbox.docker_runner.os.cpu_count", return_value=1):
+        args = runner._build_docker_args(
+            work_dir="/tmp/repo",
+            image="node:20-alpine",
+            cmd=["npm", "test"],
+        )
+    assert "--cpus=1.0" in args
+

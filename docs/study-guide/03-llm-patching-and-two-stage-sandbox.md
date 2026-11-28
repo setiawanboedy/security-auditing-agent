@@ -108,6 +108,6 @@ Kodenya ada di [`DockerSandboxRunner`](file:///d:/projekanaja/security-auditing/
 ## Bekal Jawaban Interview
 
 - **Gimana menjaga supaya container test yang ngejalanin kode luar nggak bisa nyolong data atau kena SSRF?**
-  Di Stage 2, container selalu dikasih `--network none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, batas `--memory`, `--cpus`, `--pids-limit`, `--tmpfs /tmp`, dan hanya me-mount volume staging terisolasi (`secbot_sandbox_staging`). Internet cuma dibuka sebentar di Stage 1 khusus package manager dengan lifecycle scripts dimatikan (`--ignore-scripts` / `--no-scripts`).
+  Di Stage 2, container selalu dikasih `--network none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, batas `--memory`, `--cpus` (otomatis di-clamp lewat `_effective_cpu_limit()` ke jumlah CPU host supaya nggak gagal exit code `125` di VPS 1 vCPU), `--pids-limit`, `--tmpfs /tmp`, dan hanya me-mount volume staging terisolasi (`secbot_sandbox_staging`). Internet cuma dibuka sebentar di Stage 1 khusus package manager dengan lifecycle scripts dimatikan (`--ignore-scripts` / `--no-scripts`).
 - **Gimana kalau AI halusinasi versi package yang nggak ada?**
   Stage 1 langsung nyoba resolusi ke registry beneran; kalau keluar `404 Not Found` atau konflik dependensi, `sandbox_verification_node` ngecek `stage_failed == "stage1_install"` dan langsung masukin ke Reflection Loop (nggak di-bypass).

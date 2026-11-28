@@ -89,7 +89,7 @@ class DockerSandboxRunner:
         return cmd
 
     def _composer_install_command(self) -> List[str]:
-        cmd = ["composer", "update", "--no-interaction", "--no-progress"]
+        cmd = ["composer", "update", "--no-interaction", "--no-progress", "--prefer-dist"]
         if self.ignore_install_scripts:
             cmd.extend(["--no-scripts", "--no-plugins"])
         return cmd
@@ -349,6 +349,14 @@ class DockerSandboxRunner:
             pass
         return None
 
+    def _effective_cpu_limit(self) -> float:
+        """Clamp sandbox CPU limit to available host CPUs so Docker never fails with exit code 125."""
+        limit = max(0.05, float(self.cpu_limit or 0.8))
+        host_cpus = os.cpu_count()
+        if host_cpus and host_cpus >= 1:
+            limit = min(limit, float(host_cpus))
+        return round(limit, 2)
+
     def _build_docker_args(
         self,
         work_dir: str,
@@ -375,7 +383,7 @@ class DockerSandboxRunner:
             network_mode,
             "--memory",
             mem,
-            f"--cpus={self.cpu_limit}",
+            f"--cpus={self._effective_cpu_limit()}",
             f"--pids-limit={self.pids_limit}",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges:true",

@@ -52,9 +52,9 @@ sequenceDiagram
    - Gambaran gampang cara kerja aplikasi, arti istilah teknis (`CVE`, `SCA`/`SAST`, `Reachability`, `Lockfile`, `DooD`, `HITL`), tur menu Dashboard & Telegram, contoh kasus nyata 1 perbaikan, dan peta folder kode.
 
 1. **[Langkah 1: Arsitektur, Infrastruktur Docker, DooD, Database & Deploy](file:///d:/projekanaja/security-auditing/docs/study-guide/01-architecture-and-infrastructure.md)**
-   - Susunan container di `docker-compose.yml` (`traefik`, `security-agent-core`, `litellm`, `ollama`, `postgres`, `redis`, `n8n`).
-   - Cara kerja *Docker-outside-of-Docker* (`--volumes-from`).
-   - Diagram database PostgreSQL, `RUNS_STORE`, `StepLogger`, dan script deploy server [`deploy.sh`](file:///d:/projekanaja/security-auditing/deploy.sh).
+   - Susunan container produksi di [`docker-compose.prod.yml`](file:///d:/projekanaja/security-auditing/docker-compose.prod.yml) (GHCR image, Cloudflare Tunnel `universal`, profile opsional `n8n`/`litellm`/`ollama`, limit resource 1 vCPU / 2 GB RAM) serta alternatif lokal/Traefik di [`docker-compose.yml`](file:///d:/projekanaja/security-auditing/docker-compose.yml).
+   - Cara kerja *Docker-outside-of-Docker* (`secbot_sandbox_staging`).
+   - Diagram database PostgreSQL (termasuk `scheduler_config`), `RUNS_STORE`, `StepLogger`, dan script deploy idempotent [`deploy-prod.sh`](file:///d:/projekanaja/security-auditing/deploy-prod.sh) / [`deploy.sh`](file:///d:/projekanaja/security-auditing/deploy.sh).
 
 2. **[Langkah 2: LangGraph State Machine, Scanners & Reachability Triage](file:///d:/projekanaja/security-auditing/docs/study-guide/02-langgraph-pipeline-and-scanners.md)**
    - Alasan pakai graf siklik (`StateGraph` 7 node) dibanding script biasa.
@@ -66,7 +66,7 @@ sequenceDiagram
 
 4. **[Langkah 4: Bundled GitHub PR, Alur HITL & Telegram Bot](file:///d:/projekanaja/security-auditing/docs/study-guide/04-hitl-github-pr-and-telegram.md)**
    - Beda mode `auto_pr_approve_merge` dan `strict_hitl_open_pr`.
-   - Cara kerja `TelegramBotService` (polling vs kirim pesan pakai client terpisah), Dashboard UI ala GitHub Actions, dan scheduler multi-repo.
+   - Cara kerja `TelegramBotService` (polling vs kirim pesan pakai client terpisah), GitHub OAuth Logout + `prompt=select_account`, Dashboard UI ala GitHub Actions, dan built-in cron scheduler multi-repo tanpa `n8n`.
 
 5. **[Langkah 5: Bank Soal Interview, Trade-Off & Kasus Debugging Nyata](file:///d:/projekanaja/security-auditing/docs/study-guide/05-interview-qa-and-tradeoffs.md)**
    - Kumpulan pertanyaan yang sering keluar saat interview (System Design, AppSec, LLM, DevOps/Produksi) plus 3 cerita debugging nyata di proyek ini.
@@ -79,10 +79,12 @@ sequenceDiagram
 | :--- | :--- | :--- |
 | Orkestrasi Alur | LangGraph (`StateGraph`, 7 node) | [`workflow.py`](file:///d:/projekanaja/security-auditing/agent-core/src/graph/workflow.py) |
 | Web Server & UI | FastAPI (`port 8000`) + Dashboard HTML | [`main.py`](file:///d:/projekanaja/security-auditing/agent-core/src/api/main.py) |
-| Deploy Produksi | Single bash script + ikat port admin ke `127.0.0.1` | [`deploy.sh`](file:///d:/projekanaja/security-auditing/deploy.sh) |
+| Build Image CI | GitHub Actions -> GHCR (`security-auditing-agent-core:latest`) | [`docker-build.yml`](file:///d:/projekanaja/security-auditing/.github/workflows/docker-build.yml) |
+| Deploy Produksi | Pull GHCR idempotent + Cloudflare Tunnel (`universal`) + port `127.0.0.1` | [`deploy-prod.sh`](file:///d:/projekanaja/security-auditing/deploy-prod.sh), [`docker-compose.prod.yml`](file:///d:/projekanaja/security-auditing/docker-compose.prod.yml) |
+| Cron Terjadwal | Built-in `CronScheduler` (default `0 2 * * *` `Asia/Makassar`) | [`cron.py`](file:///d:/projekanaja/security-auditing/agent-core/src/scheduler/cron.py) |
 | Level Bug yang Diambil | `HIGH` dan `CRITICAL` saja | [`trivy.py`](file:///d:/projekanaja/security-auditing/agent-core/src/scanners/trivy.py), [`semgrep.py`](file:///d:/projekanaja/security-auditing/agent-core/src/scanners/semgrep.py) |
-| Maksimal Issue per PR | Default `10` (`max_bundled_vulns`) | [`config.py`](file:///d:/projekanaja/security-auditing/agent-core/src/config.py#L33) |
+| Maksimal Issue per PR | Default `10` (`max_bundled_vulns`) | [`config.py`](file:///d:/projekanaja/security-auditing/agent-core/src/config.py#L35) |
 | Maksimal Coba Ulang | Default `3` kali (`max_retries`) | [`state.py`](file:///d:/projekanaja/security-auditing/agent-core/src/schemas/state.py#L46) |
-| Batas Resource Sandbox | RAM `1024m` (test) / `2048m` (install), CPU `1.5`, PID `100` | [`docker_runner.py`](file:///d:/projekanaja/security-auditing/agent-core/src/sandbox/docker_runner.py) |
+| Batas Resource Sandbox | Prod `512m` (`768m` install), CPU `0.8` (di-clamp ke CPU host), PID `100` | [`docker_runner.py`](file:///d:/projekanaja/security-auditing/agent-core/src/sandbox/docker_runner.py) |
 | Timeout LLM CLI (`AgyClient`) | `180` detik (`MAX_SAFE_FILE_CHARS = 75_000`) | [`agy_client.py`](file:///d:/projekanaja/security-auditing/agent-core/src/llm/agy_client.py#L100-L187) |
-| Retry Kirim Telegram | `3` kali, client `httpx` terpisah `20s`, exponential backoff | [`telegram_bot.py`](file:///d:/projekanaja/security-auditing/agent-core/src/api/telegram_bot.py#L98-L152) |
+| Retry Kirim Telegram | `3` kali, client `httpx` terpisah `20s`, exponential backoff | [`telegram_bot.py`](file:///d:/projekanaja/security-auditing/agent-core/src/api/telegram_bot.py#L114-L169) |

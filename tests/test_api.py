@@ -238,3 +238,37 @@ def test_stop_preserves_pr_merged_and_pr_closed_terminal_states():
     assert RUNS_STORE["run-closed-1"]["status"] == "PR_CLOSED"
 
 
+def test_rerun_pipeline_endpoint():
+    RUNS_STORE["run-failed-1"] = {
+        "run_id": "run-failed-1",
+        "repo_name": "gasan",
+        "repo_url": "https://github.com/my-org/gasan.git",
+        "target_branch": "master",
+        "status": "FAILED",
+    }
+    RUNS_STORE["run-active-1"] = {
+        "run_id": "run-active-1",
+        "repo_name": "gasan",
+        "repo_url": "https://github.com/my-org/gasan.git",
+        "target_branch": "master",
+        "status": "RUNNING",
+    }
+
+    with patch("src.api.main.execute_agent_pipeline", new_callable=AsyncMock), \
+         patch("src.api.main.persist_run", new_callable=AsyncMock):
+        res = client.post("/api/scan/run-failed-1/rerun")
+        assert res.status_code == 200
+        data = res.json()
+        assert data["status"] == "QUEUED"
+        assert data["repo_name"] == "gasan"
+        assert data["reran_from"] == "run-failed-1"
+        assert data["run_id"] != "run-failed-1"
+        assert RUNS_STORE[data["run_id"]]["target_branch"] == "master"
+
+        res_active = client.post("/api/scan/run-active-1/rerun")
+        assert res_active.status_code == 400
+
+        res_missing = client.post("/api/scan/run-does-not-exist/rerun")
+        assert res_missing.status_code == 404
+
+

@@ -1,7 +1,5 @@
 # Autonomous Security Auditing & Auto-Remediation Bot
 
-[![Continuous Integration](https://github.com/setiawanboedy/security-auditing-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/setiawanboedy/security-auditing-agent/actions/workflows/ci.yml)
-
 Sistem otomatisasi keamanan *end-to-end* berbasis AI Agent untuk memindai kerentanan repositori (**Trivy SCA + Semgrep SAST**), menyaring *false positive* lewat **Reachability Triage**, membuat patch minimal secara deterministik (**LangGraph + LiteLLM/AGY**), menguji patch di **Two-Stage Isolated Docker Sandbox** (`--network none` + `--cap-drop=ALL`), dan mengirimkan **Bundled Pull Request** dengan gerbang persetujuan manusia (**Human-in-the-Loop** via Telegram, Web Dashboard, atau GitHub).
 
 ---
@@ -75,7 +73,6 @@ Setelah patch lolos verifikasi di sandbox terisolasi, PR siap ditinjau langsung 
 ```text
 .
 ├── .github/workflows/
-│   ├── ci.yml                      # CI: Ruff static checks, unified Pytest, Compose config
 │   └── docker-build.yml            # Build & push image security-auditing-agent-core ke GHCR
 ├── agent-core/
 │   ├── Dockerfile                  # Python 3.11 + Git + Docker CLI + Trivy + Semgrep

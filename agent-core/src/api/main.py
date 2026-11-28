@@ -490,6 +490,28 @@ async def stop_pipeline_run(run_id: Optional[str] = None) -> Dict[str, Any]:
     return await stop_run_by_id(run_id)
 
 
+@app.post("/api/scan/{run_id}/rerun")
+@app.post("/api/runs/{run_id}/rerun")
+async def rerun_pipeline(run_id: str) -> Dict[str, Any]:
+    """Re-queue a fresh security audit run using the same repository and target branch."""
+    if run_id not in RUNS_STORE:
+        raise HTTPException(status_code=404, detail="Scan run not found.")
+
+    existing = RUNS_STORE[run_id]
+    if existing.get("status") in {"QUEUED", "RUNNING"}:
+        raise HTTPException(status_code=400, detail="Cannot rerun while pipeline is still active.")
+
+    state = existing.get("state") or {}
+    repo_url = existing.get("repo_url") or state.get("repo_url")
+    if not repo_url:
+        raise HTTPException(status_code=400, detail="Original run does not have a repository URL.")
+
+    target_branch = existing.get("target_branch") or state.get("target_branch") or "main"
+    res = await dispatch_single_scan(repo_url=repo_url, target_branch=target_branch)
+    res["reran_from"] = run_id
+    return res
+
+
 @app.get("/scan/status/{run_id}")
 @app.get("/api/runs/{run_id}")
 async def get_scan_status(run_id: str) -> Dict[str, Any]:

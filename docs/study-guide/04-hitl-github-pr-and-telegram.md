@@ -45,8 +45,8 @@ sequenceDiagram
 
 | Mode | Alurnya Gimana? | Cocok Dipakai Kapan? |
 | :--- | :--- | :--- |
-| **`auto_pr_approve_merge` (Default / Option A)** | Patch yang lolos tes langsung dibuatin branch + PR di GitHub dulu (`human_approved = is_verified`), baru Telegram ngirim tombol `[APPROVE & MERGE]`, `[TINJAU PR]`, sama `[CLOSE PR]`. | Enak buat sehari-hari karena engineer bisa klik link PR buat lihat diff visual & CI GitHub Actions dulu sebelum pencet merge dari Telegram. |
-| **`strict_hitl_open_pr`** | Pipeline berhenti sebelum `git push`/bikin PR, ngirim request izin ke **n8n webhook** (atau fallback langsung ke Telegram kalau n8n mati) bawa tombol `[APPROVE] Open PR` / `[REJECT]`. | Dipakai kalau aturan kantor melarang bot nge-push branch atau bikin PR apa pun ke repo GitHub sebelum diizinin manusia. |
+| **`auto_pr_approve_merge` (Default / Option A)** | Patch yang lolos tes langsung dibuatin branch + PR di GitHub dulu (`human_approved = is_verified`), baru Telegram ngirim tombol `[APPROVE & MERGE]`, `[TINJAU PR]`, sama `[CLOSE PR]` langsung lewat `TelegramBotService` (tanpa butuh `n8n`). | Enak buat sehari-hari karena engineer bisa klik link PR buat lihat diff visual & hasil verifikasi sebelum pencet merge dari Telegram. |
+| **`strict_hitl_open_pr`** | Pipeline berhenti sebelum `git push`/bikin PR, ngirim request izin ke **n8n webhook** (jika profile `n8n` diaktifkan) atau otomatis fallback langsung ke `TelegramBotService` bawa tombol `[APPROVE] Open PR` / `[REJECT]`. | Dipakai kalau aturan kantor melarang bot nge-push branch atau bikin PR apa pun ke repo GitHub sebelum diizinin manusia. |
 
 ---
 
@@ -59,7 +59,7 @@ flowchart LR
     subgraph Inbound["Alur Masuk (Perintah & Tombol)"]
         Poll["_poll_loop (self._http_client getUpdates timeout 20-30s)"] --> Dispatch["process_message / process_callback_query"]
         Webhook["POST /api/telegram/webhook"] --> Dispatch
-        Dispatch --> Auth{"Cek TELEGRAM_ALLOWED_CHAT_IDS"}
+        Dispatch --> Auth{"Cek TELEGRAM_CHAT_ID (fail-closed)"}
         Auth --> Actions["/scan, /status, /stop, MERGE, CLOSE, APPROVE, REJECT"]
     end
 
@@ -74,7 +74,7 @@ flowchart LR
 ```
 
 ### Fitur Interaktif Bot
-- **Whitelist Chat ID**: Kalau `TELEGRAM_ALLOWED_CHAT_IDS` diisi, cuma user dari chat ID tertentu yang boleh jalanin perintah atau klik tombol merge.
+- **Whitelist Chat ID (Fail-Closed)**: `TELEGRAM_CHAT_ID` wajib diset; hanya pesan/callback dari chat ID yang cocok yang diizinkan menjalankan perintah atau klik tombol merge.
 - **Perintah Bot**:
   - `/scan`: Munculin tombol pilih repo, atau ketik langsung `/scan <nama_repo|git_url> [branch]`, atau `/scan scheduled` buat audit semua repo yang dicentang di tabel `scheduled_repositories`.
   - `/status`: Tampilin daftar run terakhir dan statusnya (`RUNNING`, `PR_CREATED`, `PR_MERGED`, `COMPLETED`, `FAILED`, `STOPPED`).
@@ -87,10 +87,11 @@ flowchart LR
 
 ---
 
-## 4. Dashboard UI & Jadwal Multi-Repo
+## 4. Dashboard UI, GitHub OAuth Logout & Built-in Cron Scheduler
 
 - **Dashboard Ala GitHub Actions**: Endpoint `/api/runs`, `/api/runs/{run_id}`, `/scan/dispatch`, `/scan/scheduled/dispatch`, dan `/api/schedule/repos` bikin tampilan progress per langkah secara real-time, filter status, plus live terminal log.
-- **Scheduled Multi-Repo**: Repo target yang dicentang disimpan di PostgreSQL (`scheduled_repositories`) dan bisa di-trigger sekaligus lewat scheduler atau `/scan scheduled`.
+- **Built-in Cron Scheduler ([`cron.py`](file:///d:/projekanaja/security-auditing/agent-core/src/scheduler/cron.py))**: `CronScheduler` berjalan ringan di background `asyncio` loop `security-agent-core` (~0% CPU saat idle, tanpa butuh container `n8n`). Konfigurasi ekspresi cron 5-field (`0 2 * * *`), timezone IANA (`tzdata`), status `enabled`, serta waktu `next_run_at`/`last_run_status` tersimpan di tabel `scheduler_config` PostgreSQL dan bisa diatur langsung lewat tab **Scheduled Multi-Repo** (`GET/POST /api/schedule/config`).
+- **GitHub OAuth Account Selection & Logout ([`github_routes.py`](file:///d:/projekanaja/security-auditing/agent-core/src/api/github_routes.py))**: Login OAuth mengirim parameter `prompt=select_account` agar GitHub menampilkan pemilih akun, dan tombol **Logout** (`POST /api/github/logout`, alias `/api/github/disconnect`) mencabut grant OAuth di GitHub (`DELETE /applications/{client_id}/grant`), menghapus token di disk/PostgreSQL, serta mereset daftar repo di UI.
 
 ---
 

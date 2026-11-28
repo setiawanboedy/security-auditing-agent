@@ -78,10 +78,10 @@ Kode tampilannya ada di [`dashboard.html`](file:///d:/projekanaja/security-audit
 
 | Menu / Panel di UI | Gunanya Buat Apa? | Endpoint Backend |
 | :--- | :--- | :--- |
-| **GitHub Connection** | Hubungin akun GitHub (OAuth atau Token) biar bot bisa baca daftar repo dan bikin PR. | `/api/github/status`, `/api/github/repos`, `/api/github/disconnect` |
+| **GitHub Connection** | Hubungin akun GitHub (OAuth dengan `prompt=select_account` atau Token) dan Logout bersih (cabut grant OAuth) biar bisa ganti akun. | `/api/github/status`, `/api/github/repos`, `/api/github/logout` |
 | **AI Reasoning Engine** | Cek AI nyambung atau nggak (`AGY` / `LiteLLM`), dan tempat login OAuth kalau pakai `AGY`. | `/api/agy/status`, `/api/agy/auth/start`, `/api/agy/auth/submit` |
 | **Tab Single Scan** | Pilih/masukin 1 repo + nama branch yang mau langsung di-audit saat itu juga. | `POST /scan/dispatch` |
-| **Tab Scheduled Multi-Repo** | Centang beberapa repo sekaligus untuk jadwal audit berkala, lalu bisa dipicu barengan. | `GET/POST /api/schedule/repos`, `POST /scan/scheduled/dispatch` |
+| **Tab Scheduled Multi-Repo** | Atur jadwal cron otomatis langsung di app (tanpa `n8n`), centang repo terjadwal, lalu bisa dipicu barengan. | `GET/POST /api/schedule/config`, `GET/POST /api/schedule/repos`, `POST /scan/scheduled/dispatch` |
 | **Live Pipeline View** | Tampilan langkah per langkah mirip GitHub Actions (`queued`, `in_progress`, `completed`, `failed`, `skipped`), lengkap sama live terminal logs dan tombol **Stop**. | `GET /api/scan/recent`, `POST /api/scan/{run_id}/stop` |
 
 ### B. Interactive Web Terminal (`/terminal`)
@@ -121,24 +121,30 @@ Misal ada repo web Node.js bernama `toko-online`. Di `package-lock.json` ada lib
 
 ```text
 security-auditing/
-|-- deploy.sh                  # Script serba ada buat deploy & kelola server produksi
-|-- docker-compose.yml         # Daftar container (Traefik, Agent, LiteLLM, Postgres, Redis, n8n, Ollama)
+|-- .github/workflows/
+|   `-- docker-build.yml       # Build & push image security-auditing-agent-core ke GHCR
+|-- deploy-prod.sh             # Script deploy & update produksi idempotent (pull GHCR + Cloudflare Tunnel)
+|-- deploy.sh                  # Script deploy lokal/Traefik (mendukung flag --prod)
+|-- docker-compose.prod.yml    # Stack produksi (GHCR image, network universal, profile opsional n8n/litellm/ollama)
+|-- docker-compose.yml         # Stack lokal / Traefik (build dari source)
 |-- litellm-config.yaml        # Setting model AI utama & cadangan (fallback) LiteLLM
 |-- agent-core/
-|   |-- Dockerfile             # Resep build container security-agent-core (Python, Trivy, Semgrep, Docker CLI)
-|   |-- src/
-|   |   |-- config.py          # Tempat baca semua pengaturan dari .env
-|   |   |-- api/               # Web server FastAPI, endpoint API, Dashboard routes, Terminal, & Telegram Bot
-|   |   |-- graph/             # Peta alur LangGraph (workflow.py), isi langkah-langkah (nodes.py), & StepLogger
-|   |   |-- scanners/          # Pembungkus CLI Trivy (SCA) & Semgrep (SAST) plus pembaca JSON-nya
-|   |   |-- triage/            # Logika penyaring reachability (cek import kode & namespace)
-|   |   |-- llm/               # Penghubung ke AI (LiteLLMClient dan AgyClient)
-|   |   |-- sandbox/           # DockerSandboxRunner (Two-Stage install & offline verify via DooD)
-|   |   |-- vcs/               # GitHubClient (bikin, format isi, merge, & tutup PR lewat GitHub API)
-|   |   |-- db/                # Koneksi PostgreSQL & struktur tabel (schema.sql, schedule_db, pipeline_db, auth_db)
-|   |   |-- schemas/           # Bentuk data Pydantic (SecurityAgentState & VulnerabilityItem)
-|   |   `-- templates/         # Tampilan HTML (dashboard.html, terminal.html)
-|   `-- tests/                 # Kumpulan unit test & integrasi pytest
+|   |-- Dockerfile             # Resep build container security-agent-core (Python 3.11, Trivy v0.76.2, Semgrep, Docker CLI, agy)
+|   |-- .dockerignore          # Kecualikan cache/venv/.env dari Docker build context
+|   `-- src/
+|       |-- config.py          # Tempat baca semua pengaturan dari .env
+|       |-- api/               # Web server FastAPI, Auth Guard, Dashboard, Terminal, & Telegram Bot
+|       |-- scheduler/         # Built-in CronScheduler (cron.py) tanpa butuh container n8n
+|       |-- graph/             # Peta alur LangGraph (workflow.py), isi langkah-langkah (nodes.py), & StepLogger
+|       |-- scanners/          # Pembungkus CLI Trivy (SCA) & Semgrep (SAST) plus pembaca JSON-nya
+|       |-- triage/            # Logika penyaring reachability (cek import kode & namespace)
+|       |-- llm/               # Penghubung ke AI (LiteLLMClient dan AgyClient)
+|       |-- sandbox/           # DockerSandboxRunner (Two-Stage install & offline verify via DooD)
+|       |-- vcs/               # GitHubClient (bikin, format isi, merge, & tutup PR lewat GitHub API)
+|       |-- db/                # Koneksi PostgreSQL & struktur tabel (schema.sql, schedule_db, pipeline_db, auth_db)
+|       |-- schemas/           # Bentuk data Pydantic (SecurityAgentState & VulnerabilityItem)
+|       `-- templates/         # Tampilan HTML (dashboard.html, terminal.html)
+|-- tests/                     # Kumpulan unit test & integrasi pytest
 `-- docs/
     `-- study-guide/           # Panduan belajar bertahap (Langkah 0 s/d Langkah 5)
 ```
