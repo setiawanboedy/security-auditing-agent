@@ -5,7 +5,7 @@
 # dan deploy stack produksi tanpa build ulang di VPS.
 #
 # Usage:
-#   ./deploy-prod.sh [--with-ollama] [--allow-insecure]
+#   ./deploy-prod.sh [--with-n8n] [--with-litellm] [--with-ollama] [--allow-insecure]
 # ==============================================================================
 
 set -euo pipefail
@@ -34,11 +34,15 @@ CLOUDFLARED_CONTAINER="cloudflared-tunnel"
 AGENT_CONTAINER="security-agent-core"
 DEFAULT_AGENT_IMAGE="ghcr.io/setiawanboedy/security-auditing-agent-core:latest"
 
+WITH_N8N=false
+WITH_LITELLM=false
 WITH_OLLAMA=false
 ALLOW_INSECURE=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --with-n8n)       WITH_N8N=true; shift ;;
+    --with-litellm)   WITH_LITELLM=true; shift ;;
     --with-ollama)    WITH_OLLAMA=true; shift ;;
     --allow-insecure) ALLOW_INSECURE=true; shift ;;
     -h|--help)        sed -n '2,10p' "$0"; exit 0 ;;
@@ -86,8 +90,14 @@ gen_secret() {
 
 compose_cmd() {
   local profile_args=()
+  if [ "$WITH_N8N" = true ]; then
+    profile_args+=(--profile n8n)
+  fi
+  if [ "$WITH_LITELLM" = true ]; then
+    profile_args+=(--profile litellm)
+  fi
   if [ "$WITH_OLLAMA" = true ]; then
-    profile_args=(--profile ollama)
+    profile_args+=(--profile ollama)
   fi
   COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT" $COMPOSE_CMD -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "${profile_args[@]}" "$@"
 }
@@ -210,7 +220,27 @@ else
   PUBLIC_DOMAIN="(atur AGENT_CORE_HOST di .env & rute Cloudflare Tunnel ke http://security-agent-core:8000)"
 fi
 
-log_success "Konfigurasi siap (Project: $COMPOSE_PROJECT, Image: $AGENT_CORE_IMAGE, Local Port: $AGENT_PORT)."
+LLM_PROVIDER_VAL=$(read_env_var "LLM_PROVIDER")
+LLM_PROVIDER_VAL=${LLM_PROVIDER_VAL:-litellm}
+if [ "$LLM_PROVIDER_VAL" = "litellm" ]; then
+  WITH_LITELLM=true
+fi
+
+ENABLE_N8N_VAL=$(read_env_var "ENABLE_N8N")
+if [ "$ENABLE_N8N_VAL" = "true" ]; then
+  WITH_N8N=true
+fi
+
+if command -v free >/dev/null 2>&1; then
+  TOTAL_MEM_MB=$(free -m | awk '/^Mem:/{print $2}')
+  TOTAL_SWAP_MB=$(free -m | awk '/^Swap:/{print $2}')
+  if [ "${TOTAL_MEM_MB:-0}" -le 2200 ] && [ "${TOTAL_SWAP_MB:-0}" -eq 0 ]; then
+    log_warn "RAM VPS terdeteksi ${TOTAL_MEM_MB}MB tanpa swap. Disarankan tambah swap 2GB agar terhindar dari OOM/CPU 100%:"
+    log_warn "  sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile"
+  fi
+fi
+
+log_success "Konfigurasi siap (Project: $COMPOSE_PROJECT, Image: $AGENT_CORE_IMAGE, LLM: $LLM_PROVIDER_VAL, n8n: $WITH_N8N, litellm: $WITH_LITELLM)."
 
 # ------------------------------------------------------------------------------
 # 3. Persiapan Direktori Persisten
@@ -290,6 +320,14 @@ if ! compose_cmd pull; then
 fi
 
 log_info "Menjalankan stack produksi Security Auditing Bot..."
+if [ "$WITH_LITELLM" != true ] && docker ps -a --format '{{.Names}}' | grep -wq "^litellm-proxy$"; then
+  log_info "Menghentikan container 'litellm-proxy' (tidak dibutuhkan karena LLM_PROVIDER=${LLM_PROVIDER_VAL})..."
+  docker rm -f litellm-proxy >/dev/null 2>&1 || true
+fi
+if [ "$WITH_N8N" != true ] && docker ps -a --format '{{.Names}}' | grep -wq "^n8n-orchestrator$"; then
+  log_info "Menghentikan container 'n8n-orchestrator' (nonaktif untuk hemat RAM/CPU; aktifkan via ENABLE_N8N=true atau --with-n8n)..."
+  docker rm -f n8n-orchestrator >/dev/null 2>&1 || true
+fi
 compose_cmd up -d --remove-orphans
 
 log_info "Membersihkan dangling image lama..."

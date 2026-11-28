@@ -1,10 +1,20 @@
 services:
-  # --- Orchestrator & HITL Layer (Internal / Localhost only) ---
+  # --- Orchestrator & HITL Layer (Optional on 1 vCPU/2GB VPS: enable with --with-n8n or ENABLE_N8N=true) ---
   n8n:
+    profiles:
+      - n8n
     image: docker.n8n.io/n8nio/n8n:latest
     container_name: n8n-orchestrator
     restart: unless-stopped
+    mem_limit: 384m
+    cpus: 0.5
     environment:
+      - NODE_OPTIONS=--max-old-space-size=256
+      - N8N_DIAGNOSTICS_ENABLED=false
+      - N8N_VERSION_NOTIFICATIONS_ENABLED=false
+      - N8N_PERSONALIZATION_ENABLED=false
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=72
       - N8N_BASIC_AUTH_ACTIVE=${N8N_BASIC_AUTH_ACTIVE:-true}
       - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER:-admin}
       - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD:-admin}
@@ -35,7 +45,11 @@ services:
     image: ${AGENT_CORE_IMAGE:-ghcr.io/setiawanboedy/security-auditing-agent-core:latest}
     container_name: security-agent-core
     restart: unless-stopped
+    mem_limit: 768m
+    cpus: 0.85
     environment:
+      - GOMAXPROCS=1
+      - OMP_NUM_THREADS=1
       - LLM_PROVIDER=${LLM_PROVIDER:-litellm}
       - POSTGRES_URL=${POSTGRES_URL:-postgresql://secbot:change_this_secure_password@postgres:5432/security_bot}
       - REDIS_URL=redis://redis:6379/0
@@ -49,6 +63,9 @@ services:
       - WORKSPACE_PATH=/app/workspace
       - SANDBOX_STAGING_DIR=${SANDBOX_STAGING_DIR:-/sandbox_staging}
       - SANDBOX_STAGING_VOLUME=${SANDBOX_STAGING_VOLUME:-secbot_sandbox_staging}
+      - SANDBOX_MEMORY_LIMIT=${SANDBOX_MEMORY_LIMIT:-512m}
+      - SANDBOX_INSTALL_MEMORY_LIMIT=${SANDBOX_INSTALL_MEMORY_LIMIT:-768m}
+      - SANDBOX_CPU_LIMIT=${SANDBOX_CPU_LIMIT:-0.8}
       - DASHBOARD_AUTH_TOKEN=${DASHBOARD_AUTH_TOKEN:-}
       - N8N_CALLBACK_SECRET=${N8N_CALLBACK_SECRET:-}
       - TELEGRAM_WEBHOOK_SECRET=${TELEGRAM_WEBHOOK_SECRET:-}
@@ -75,17 +92,19 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      litellm:
-        condition: service_started
     networks:
       - internal-network
       - universal
 
-  # --- LLM Gateway Layer ---
+  # --- LLM Gateway Layer (Auto-enabled when LLM_PROVIDER=litellm or --with-litellm) ---
   litellm:
+    profiles:
+      - litellm
     image: ghcr.io/berriai/litellm:main-latest
     container_name: litellm-proxy
     restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.5
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-secbot}:${POSTGRES_PASSWORD:-change_this_secure_password}@postgres:5432/${POSTGRES_DB:-security_bot}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
@@ -95,7 +114,7 @@ services:
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
     volumes:
       - ./litellm-config.yaml:/app/config.yaml
-    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "1"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -125,6 +144,9 @@ services:
     image: pgvector/pgvector:pg16
     container_name: postgres-db
     restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "work_mem=4MB", "-c", "max_connections=40"]
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-secbot}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change_this_secure_password}
@@ -143,6 +165,9 @@ services:
     image: redis:7-alpine
     container_name: redis-queue
     restart: unless-stopped
+    mem_limit: 96m
+    cpus: 0.25
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
     volumes:
       - redisdata:/data
     networks:

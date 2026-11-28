@@ -136,7 +136,7 @@ Image `security-agent-core` dibuild otomatis oleh GitHub Actions (`.github/workf
 chmod +x deploy-prod.sh
 ./deploy-prod.sh
 ```
-Di dashboard Cloudflare Zero Trust Tunnel, arahkan hostname publik Anda ke service `http://security-agent-core:8000` (sementara `n8n` tetap internal/localhost pada `127.0.0.1:5678`).
+Di dashboard Cloudflare Zero Trust Tunnel, arahkan hostname publik Anda ke service `http://security-agent-core:8000`. Untuk VPS spek kecil (1 vCPU / 2 GB RAM), `n8n` dan `litellm` dibuat opsional secara default (`litellm` otomatis aktif jika `LLM_PROVIDER=litellm`, dan `n8n` bisa diaktifkan via `ENABLE_N8N=true` atau `./deploy-prod.sh --with-n8n`) serta setiap service dibatasi resource-nya agar tidak memicu OOM/CPU 100%.
 
 Alternatif jika ingin deploy dengan **Traefik (port 80/443 + Let's Encrypt TLS)** dan build lokal dari source via `docker-compose.yml`:
 ```bash
