@@ -20,7 +20,16 @@ from ..db.schedule_db import (
     get_scheduled_repositories,
     get_active_scheduled_repositories,
     save_scheduled_repositories,
-    update_repo_last_scan
+    update_repo_last_scan,
+    get_scheduler_config,
+    save_scheduler_config,
+    update_scheduler_last_run,
+)
+from ..scheduler import (
+    CronScheduler,
+    get_next_run_iso,
+    validate_cron_expression,
+    validate_timezone,
 )
 from .auth import (
     AUTH_COOKIE_NAME,
@@ -48,19 +57,43 @@ from .store import (
 )
 
 logger = logging.getLogger(__name__)
+cron_scheduler = CronScheduler()
+
+
+async def _run_scheduled_cron_tick() -> None:
+    """Invoke scheduled batch scan when the built-in cron matches."""
+    try:
+        res = await dispatch_scheduled_scans()
+        count = res.get("dispatched_count", 0)
+        status_label = f"DISPATCHED ({count})" if count > 0 else "NO_ACTIVE_REPOS"
+        await update_scheduler_last_run(status_label)
+    except Exception as exc:
+        logger.error(f"[CronScheduler] Scheduled scan dispatch failed: {exc}", exc_info=True)
+        await update_scheduler_last_run(f"ERROR: {type(exc).__name__}")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Lifecycle manager: initializes database, restores auth sessions and pipeline history on startup."""
+    """Lifecycle manager: initializes database, restores auth sessions, scheduler, and pipeline history on startup."""
     await init_pipeline_db()
     await init_auth_table()
     await init_schedule_table()
     await restore_auth_sessions_to_runtime()
     await sync_all_from_db()
+    sched_cfg = await get_scheduler_config()
+    try:
+        cron_scheduler.configure(
+            enabled=sched_cfg.get("enabled", True),
+            cron_expr=sched_cfg.get("cron_expr", "0 2 * * *"),
+            tz_name=sched_cfg.get("timezone", "Asia/Makassar"),
+        )
+    except ValueError as exc:
+        logger.warning(f"[CronScheduler] Invalid stored config ({exc}); falling back to defaults.")
+    await cron_scheduler.start(_run_scheduled_cron_tick)
     telegram_service.nodes = nodes
     await telegram_service.start()
     yield
+    await cron_scheduler.stop()
     for task in list(ACTIVE_RUN_TASKS.values()):
         if task and not task.done():
             task.cancel()
@@ -136,6 +169,12 @@ class ScheduledRepoItem(BaseModel):
 
 class SaveScheduledReposRequest(BaseModel):
     repositories: List[ScheduledRepoItem]
+
+
+class SchedulerConfigRequest(BaseModel):
+    enabled: bool = True
+    cron_expr: str = "0 2 * * *"
+    timezone: str = "Asia/Makassar"
 
 
 class ApprovalCallbackRequest(BaseModel):
@@ -364,6 +403,41 @@ async def save_schedule_repos_endpoint(req: SaveScheduledReposRequest) -> Dict[s
         "status": "success" if ok else "error",
         "count": len(req.repositories),
         "message": f"Successfully updated {len(req.repositories)} scheduled repositories."
+    }
+
+
+@app.get("/api/schedule/config")
+async def get_schedule_config_endpoint() -> Dict[str, Any]:
+    """Return built-in cron scheduler configuration and computed next run timestamp."""
+    cfg = await get_scheduler_config()
+    try:
+        next_run_at = get_next_run_iso(cfg["cron_expr"], cfg["timezone"]) if cfg.get("enabled") else None
+    except ValueError:
+        next_run_at = None
+    return {
+        **cfg,
+        "next_run_at": next_run_at,
+    }
+
+
+@app.post("/api/schedule/config")
+async def save_schedule_config_endpoint(req: SchedulerConfigRequest) -> Dict[str, Any]:
+    """Validate, persist, and apply built-in cron scheduler settings immediately."""
+    try:
+        normalized_expr = validate_cron_expression(req.cron_expr)
+        validate_timezone(req.timezone)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    tz_clean = req.timezone.strip() or "UTC"
+    cfg = await save_scheduler_config(req.enabled, normalized_expr, tz_clean)
+    cron_scheduler.configure(req.enabled, normalized_expr, tz_clean)
+    next_run_at = get_next_run_iso(normalized_expr, tz_clean) if req.enabled else None
+    return {
+        "status": "success",
+        **cfg,
+        "next_run_at": next_run_at,
+        "message": "Built-in cron schedule updated."
     }
 
 

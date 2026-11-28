@@ -339,7 +339,7 @@
                                 class="px-3 py-1.5 text-xs font-medium rounded-lg transition">
                             Single Immediate Scan
                         </button>
-                        <button type="button" @click="auditTab = 'scheduled'; fetchScheduledRepos()"
+                        <button type="button" @click="auditTab = 'scheduled'; fetchScheduledRepos(); fetchSchedulerConfig()"
                                 :class="auditTab === 'scheduled' ? 'bg-slate-800 text-white shadow' : 'text-slate-400 hover:text-slate-200'"
                                 class="px-3 py-1.5 text-xs font-medium rounded-lg transition flex items-center gap-1.5">
                             <span>Scheduled Multi-Repo</span>
@@ -458,6 +458,63 @@
 
             <!-- View B: Scheduled Repositories Multi-Select -->
             <div x-show="auditTab === 'scheduled'" x-cloak class="space-y-4">
+                <!-- Built-in Cron Scheduler Configuration (No n8n required) -->
+                <div class="p-3.5 rounded-xl border border-slate-800 bg-slate-950/80 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-2.5">
+                            <label class="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-white">
+                                <input type="checkbox" x-model="cronConfig.enabled" class="rounded border-slate-700 bg-slate-900 text-emerald-500 w-4 h-4">
+                                <span>Built-in Cron Auto-Scan</span>
+                            </label>
+                            <span class="text-[10px] px-2 py-0.5 rounded-full font-mono"
+                                  :class="cronConfig.enabled ? 'bg-emerald-950 text-emerald-400 border border-emerald-800' : 'bg-slate-800 text-slate-400'"
+                                  x-text="cronConfig.enabled ? 'ACTIVE' : 'PAUSED'"></span>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <button type="button" @click="cronConfig.cron_expr = '0 2 * * *'" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition">02:00 Daily</button>
+                            <button type="button" @click="cronConfig.cron_expr = '0 */6 * * *'" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition">Every 6h</button>
+                            <button type="button" @click="cronConfig.cron_expr = '0 2 * * 0'" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition">Weekly Sun</button>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                        <div class="sm:col-span-5">
+                            <label class="block text-[11px] text-slate-400 mb-1">Cron Expression (min hour day month weekday)</label>
+                            <input type="text" x-model="cronConfig.cron_expr" placeholder="0 2 * * *"
+                                   class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-blue-500">
+                        </div>
+                        <div class="sm:col-span-4">
+                            <label class="block text-[11px] text-slate-400 mb-1">Timezone</label>
+                            <select x-model="cronConfig.timezone"
+                                    class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500">
+                                <option value="Asia/Makassar">Asia/Makassar (WITA)</option>
+                                <option value="Asia/Jakarta">Asia/Jakarta (WIB)</option>
+                                <option value="Asia/Jayapura">Asia/Jayapura (WIT)</option>
+                                <option value="UTC">UTC</option>
+                            </select>
+                        </div>
+                        <div class="sm:col-span-3">
+                            <button type="button" @click="saveSchedulerConfig()" :disabled="isSavingCronConfig"
+                                    class="w-full h-[32px] bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-medium px-3 rounded-lg border border-slate-700 transition">
+                                <span x-show="!isSavingCronConfig">Save Cron</span>
+                                <span x-show="isSavingCronConfig">Saving...</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                        <div>
+                            <span x-show="cronConfig.enabled && cronConfig.next_run_at">
+                                Next run: <span class="font-mono text-slate-200" x-text="cronConfig.next_run_at"></span>
+                            </span>
+                            <span x-show="!cronConfig.enabled">Auto-scan schedule is paused (manual batch & API trigger still work).</span>
+                        </div>
+                        <div x-show="cronConfig.last_run_status">
+                            Last cron: <span class="font-mono text-slate-300" x-text="cronConfig.last_run_status"></span>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="flex flex-wrap items-center justify-between gap-3 text-xs">
                     <div class="flex items-center gap-2 flex-1 min-w-[200px]">
                         <input type="text" x-model="scheduledFilter"
@@ -518,7 +575,7 @@
                 <!-- Action Buttons Row -->
                 <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
                     <div class="text-xs text-slate-400">
-                        <span class="font-semibold text-white" x-text="activeScheduledCount"></span> repositories active in periodic schedule (02:00 Nightly).
+                        <span class="font-semibold text-white" x-text="activeScheduledCount"></span> repositories active in periodic schedule (<span class="font-mono" x-text="cronConfig.enabled ? cronConfig.cron_expr : 'Paused'"></span>).
                     </div>
                     <div class="flex items-center gap-3">
                         <button type="button"
@@ -954,6 +1011,15 @@
                 isSavingSchedule: false,
                 isDispatchingScheduledBatch: false,
                 scheduleNotification: '',
+                cronConfig: {
+                    enabled: true,
+                    cron_expr: '0 2 * * *',
+                    timezone: 'Asia/Makassar',
+                    next_run_at: null,
+                    last_run_at: null,
+                    last_run_status: null
+                },
+                isSavingCronConfig: false,
 
                 runs: [],
                 activeRunId: null,
@@ -1047,6 +1113,7 @@
                     this.fetchAgyStatus();
                     this.fetchRuns();
                     this.fetchScheduledRepos();
+                    this.fetchSchedulerConfig();
 
                     // Periodic polling
                     setInterval(() => {
@@ -1103,6 +1170,59 @@
                     const repo = this.githubRepos.find(r => r.clone_url === this.selectedRepoUrl);
                     if (repo && repo.default_branch) {
                         this.scanForm.targetBranch = repo.default_branch;
+                    }
+                },
+
+                async fetchSchedulerConfig() {
+                    try {
+                        const res = await fetch('/api/schedule/config');
+                        if (res.ok) {
+                            const data = await res.json();
+                            this.cronConfig = {
+                                enabled: data.enabled !== undefined ? !!data.enabled : true,
+                                cron_expr: data.cron_expr || '0 2 * * *',
+                                timezone: data.timezone || 'Asia/Makassar',
+                                next_run_at: data.next_run_at || null,
+                                last_run_at: data.last_run_at || null,
+                                last_run_status: data.last_run_status || null
+                            };
+                        }
+                    } catch (e) {
+                        console.error('Failed to load scheduler config:', e);
+                    }
+                },
+
+                async saveSchedulerConfig() {
+                    this.isSavingCronConfig = true;
+                    this.scheduleNotification = '';
+                    try {
+                        const res = await fetch('/api/schedule/config', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                enabled: !!this.cronConfig.enabled,
+                                cron_expr: this.cronConfig.cron_expr,
+                                timezone: this.cronConfig.timezone
+                            })
+                        });
+                        const data = await res.json();
+                        if (res.ok) {
+                            this.cronConfig = {
+                                enabled: !!data.enabled,
+                                cron_expr: data.cron_expr,
+                                timezone: data.timezone,
+                                next_run_at: data.next_run_at || null,
+                                last_run_at: data.last_run_at || null,
+                                last_run_status: data.last_run_status || null
+                            };
+                            this.scheduleNotification = 'Jadwal cron tersimpan (' + data.cron_expr + ' ' + data.timezone + ').';
+                        } else {
+                            this.scheduleNotification = 'Cron tidak valid: ' + (data.detail || 'Error');
+                        }
+                    } catch (e) {
+                        this.scheduleNotification = 'Gagal menyimpan cron: ' + e.message;
+                    } finally {
+                        this.isSavingCronConfig = false;
                     }
                 },
 

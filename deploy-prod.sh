@@ -314,9 +314,23 @@ fi
 
 log_info "Mengunduh image terbaru dari registry ($AGENT_CORE_IMAGE)..."
 if ! compose_cmd pull; then
-  log_error "Gagal pull image dari GHCR."
-  log_warn "Jika package GHCR bersifat private, ubah visibility package menjadi Public di GitHub Packages, atau isi GHCR_USERNAME dan GHCR_TOKEN di $ENV_FILE."
-  exit 1
+  if [ -z "$GHCR_USER" ] && [ -z "$GHCR_PASS" ]; then
+    log_warn "Pull default gagal. Mencoba pull ulang secara anonim (mengabaikan kredensial Docker lokal yang mungkin kadaluarsa)..."
+    TMP_DOCKER_CFG="$(mktemp -d)"
+    if DOCKER_CONFIG="$TMP_DOCKER_CFG" compose_cmd pull; then
+      rm -rf "$TMP_DOCKER_CFG"
+      log_success "Pull anonim berhasil! Tip: jalankan 'docker logout ghcr.io' jika ada kredensial lama yang tersimpan."
+    else
+      rm -rf "$TMP_DOCKER_CFG"
+      log_error "Gagal pull image dari registry ($AGENT_CORE_IMAGE)."
+      log_warn "Cek detail error di atas. Jika package GHCR bersifat private, ubah visibility package menjadi Public di GitHub Packages atau isi GHCR_USERNAME dan GHCR_TOKEN di $ENV_FILE."
+      exit 1
+    fi
+  else
+    log_error "Gagal pull image dari GHCR ($AGENT_CORE_IMAGE)."
+    log_warn "Periksa GHCR_USERNAME / GHCR_TOKEN di $ENV_FILE atau visibility package di GitHub Packages."
+    exit 1
+  fi
 fi
 
 log_info "Menjalankan stack produksi Security Auditing Bot..."
