@@ -139,12 +139,12 @@
                         </svg>
                         <span>Sign In with GitHub</span>
                     </a>
-                    <button x-show="githubStatus.connected" @click="disconnectGithub()"
-                            class="flex-1 bg-red-950/30 hover:bg-red-900/40 text-red-400 text-xs py-2 px-3 rounded-xl border border-red-900/40 transition flex items-center justify-center gap-1.5">
+                    <button x-show="githubStatus.connected" @click="logoutGithub()" :disabled="isLoggingOutGithub"
+                            class="flex-1 bg-red-950/30 hover:bg-red-900/40 disabled:opacity-50 text-red-400 text-xs py-2 px-3 rounded-xl border border-red-900/40 transition flex items-center justify-center gap-1.5">
                         <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+                            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
                         </svg>
-                        <span>Disconnect</span>
+                        <span x-text="isLoggingOutGithub ? 'Logging out...' : 'Logout'"></span>
                     </button>
                 </div>
             </div>
@@ -985,6 +985,8 @@
             return {
                 githubStatus: { connected: false, oauth_configured: false, auth_method: null },
                 githubRepos: [],
+                isLoggingOutGithub: false,
+                githubStatusEpoch: 0,
                 repoFilter: '',
                 selectedRepoUrl: '',
 
@@ -1127,11 +1129,12 @@
                 },
 
                 async fetchGithubStatus() {
+                    const epoch = this.githubStatusEpoch;
                     try {
                         const res = await fetch('/api/github/status');
-                        if (res.ok) {
+                        if (res.ok && epoch === this.githubStatusEpoch && !this.isLoggingOutGithub) {
                             this.githubStatus = await res.json();
-                            if (this.githubStatus.connected) {
+                            if (this.githubStatus.connected && this.githubRepos.length === 0) {
                                 this.fetchGithubRepos();
                             }
                         }
@@ -1141,9 +1144,10 @@
                 },
 
                 async fetchGithubRepos() {
+                    const epoch = this.githubStatusEpoch;
                     try {
                         const res = await fetch('/api/github/repos');
-                        if (res.ok) {
+                        if (res.ok && epoch === this.githubStatusEpoch && !this.isLoggingOutGithub) {
                             this.githubRepos = await res.json();
                         }
                     } catch (e) {
@@ -1151,16 +1155,25 @@
                     }
                 },
 
-                async disconnectGithub() {
-                    if (!confirm('Disconnect GitHub account?')) return;
+                async logoutGithub() {
+                    if (!confirm('Logout dari akun GitHub saat ini?')) return;
+                    this.isLoggingOutGithub = true;
+                    this.githubStatusEpoch += 1;
                     try {
-                        await fetch('/api/github/disconnect', { method: 'POST' });
-                        this.githubStatus = { connected: false };
+                        await fetch('/api/github/logout', { method: 'POST' });
+                        this.githubStatus = {
+                            connected: false,
+                            oauth_configured: this.githubStatus.oauth_configured,
+                            auth_method: null
+                        };
                         this.githubRepos = [];
+                        this.scheduledRepos = [];
                         this.selectedRepoUrl = '';
                         this.scanForm.repoUrl = '';
                     } catch (e) {
-                        console.error('Failed to disconnect GitHub:', e);
+                        console.error('Failed to logout GitHub:', e);
+                    } finally {
+                        this.isLoggingOutGithub = false;
                     }
                 },
 

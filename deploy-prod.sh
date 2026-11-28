@@ -5,7 +5,7 @@
 # dan deploy stack produksi tanpa build ulang di VPS.
 #
 # Usage:
-#   ./deploy-prod.sh [--with-n8n] [--with-litellm] [--with-ollama] [--allow-insecure]
+#   ./deploy-prod.sh [--with-n8n] [--with-litellm] [--with-ollama] [--pull-all] [--no-pull] [--allow-insecure]
 # ==============================================================================
 
 set -euo pipefail
@@ -37,6 +37,8 @@ DEFAULT_AGENT_IMAGE="ghcr.io/setiawanboedy/security-auditing-agent-core:latest"
 WITH_N8N=false
 WITH_LITELLM=false
 WITH_OLLAMA=false
+PULL_ALL=false
+NO_PULL=false
 ALLOW_INSECURE=false
 
 while [ $# -gt 0 ]; do
@@ -44,6 +46,8 @@ while [ $# -gt 0 ]; do
     --with-n8n)       WITH_N8N=true; shift ;;
     --with-litellm)   WITH_LITELLM=true; shift ;;
     --with-ollama)    WITH_OLLAMA=true; shift ;;
+    --pull-all)       PULL_ALL=true; shift ;;
+    --no-pull)        NO_PULL=true; shift ;;
     --allow-insecure) ALLOW_INSECURE=true; shift ;;
     -h|--help)        sed -n '2,10p' "$0"; exit 0 ;;
     *)                echo "Opsi tidak dikenal: $1" >&2; exit 1 ;;
@@ -305,35 +309,151 @@ if docker ps --format '{{.Names}}' | grep -wq "^${CLOUDFLARED_CONTAINER}$"; then
 fi
 
 # ------------------------------------------------------------------------------
-# 6. Pull Image GHCR & Deploy Stack Produksi
+# 6. Idempotent Image Check / Pull & Deploy Stack Produksi
 # ------------------------------------------------------------------------------
-if [ -n "$GHCR_USER" ] && [ -n "$GHCR_PASS" ]; then
-  log_info "Login ke GitHub Container Registry (ghcr.io) sebagai '$GHCR_USER'..."
-  printf '%s\n' "$GHCR_PASS" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-fi
+GHCR_LOGGED_IN=false
+IMAGES_UPDATED=false
 
-log_info "Mengunduh image terbaru dari registry ($AGENT_CORE_IMAGE)..."
-if ! compose_cmd pull; then
-  if [ -z "$GHCR_USER" ] && [ -z "$GHCR_PASS" ]; then
-    log_warn "Pull default gagal. Mencoba pull ulang secara anonim (mengabaikan kredensial Docker lokal yang mungkin kadaluarsa)..."
-    TMP_DOCKER_CFG="$(mktemp -d)"
-    if DOCKER_CONFIG="$TMP_DOCKER_CFG" compose_cmd pull; then
-      rm -rf "$TMP_DOCKER_CFG"
-      log_success "Pull anonim berhasil! Tip: jalankan 'docker logout ghcr.io' jika ada kredensial lama yang tersimpan."
+ensure_ghcr_login() {
+  if [ "$GHCR_LOGGED_IN" = false ] && [ -n "$GHCR_USER" ] && [ -n "$GHCR_PASS" ]; then
+    log_info "Login ke GitHub Container Registry (ghcr.io) sebagai '$GHCR_USER'..."
+    printf '%s\n' "$GHCR_PASS" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+    GHCR_LOGGED_IN=true
+  fi
+}
+
+pull_service_image() {
+  local svc="$1"
+  local img="$2"
+  if [[ "$img" == ghcr.io/* ]]; then
+    ensure_ghcr_login
+  fi
+  log_info "Mengunduh image '$svc' ($img)..."
+  if ! compose_cmd pull "$svc"; then
+    if [[ "$img" == ghcr.io/* ]] && [ -z "$GHCR_USER" ] && [ -z "$GHCR_PASS" ]; then
+      log_warn "Pull default '$svc' gagal. Mencoba pull anonim (mengabaikan kredensial Docker lokal yang mungkin kadaluarsa)..."
+      local tmp_cfg
+      tmp_cfg="$(mktemp -d)"
+      if DOCKER_CONFIG="$tmp_cfg" compose_cmd pull "$svc"; then
+        rm -rf "$tmp_cfg"
+        log_success "Pull anonim '$svc' berhasil! Tip: jalankan 'docker logout ghcr.io' jika ada kredensial lama tersimpan."
+      else
+        rm -rf "$tmp_cfg"
+        log_error "Gagal pull image '$svc' ($img)."
+        log_warn "Jika package GHCR bersifat private, ubah visibility menjadi Public di GitHub Packages atau isi GHCR_USERNAME dan GHCR_TOKEN di $ENV_FILE."
+        exit 1
+      fi
     else
-      rm -rf "$TMP_DOCKER_CFG"
-      log_error "Gagal pull image dari registry ($AGENT_CORE_IMAGE)."
-      log_warn "Cek detail error di atas. Jika package GHCR bersifat private, ubah visibility package menjadi Public di GitHub Packages atau isi GHCR_USERNAME dan GHCR_TOKEN di $ENV_FILE."
+      log_error "Gagal pull image '$svc' ($img)."
       exit 1
     fi
-  else
-    log_error "Gagal pull image dari GHCR ($AGENT_CORE_IMAGE)."
-    log_warn "Periksa GHCR_USERNAME / GHCR_TOKEN di $ENV_FILE atau visibility package di GitHub Packages."
-    exit 1
   fi
-fi
+  IMAGES_UPDATED=true
+}
 
-log_info "Menjalankan stack produksi Security Auditing Bot..."
+get_ghcr_remote_digest() {
+  local img="$1"
+  command -v curl >/dev/null 2>&1 || return 1
+  [[ "$img" == ghcr.io/*/* ]] || return 1
+  # Skip tag lookup when pinned by @sha256
+  [[ "$img" == *@* ]] && return 1
+
+  local rest="${img#ghcr.io/}"
+  local repo="${rest%%:*}"
+  local tag="latest"
+  if [[ "$rest" == *:* ]]; then
+    tag="${rest##*:}"
+  fi
+
+  local token
+  token="$(curl -fsSL --max-time 8 "https://ghcr.io/token?scope=repository:${repo}:pull" 2>/dev/null | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+  [ -n "$token" ] || return 1
+
+  curl -fsSI --max-time 8 \
+    -H "Authorization: Bearer ${token}" \
+    -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json" \
+    "https://ghcr.io/v2/${repo}/manifests/${tag}" 2>/dev/null \
+    | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}' | tail -n 1
+}
+
+ensure_app_image_idempotent() {
+  local svc="$AGENT_CONTAINER"
+  local img="$AGENT_CORE_IMAGE"
+
+  if [ "$NO_PULL" = true ]; then
+    if docker image inspect "$img" >/dev/null 2>&1; then
+      log_success "Mode --no-pull: menggunakan image lokal '$img'."
+      return 0
+    fi
+    log_warn "Image lokal '$img' belum tersedia; tetap mengunduh dari registry..."
+  fi
+
+  local before_id=""
+  before_id="$(docker image inspect --format '{{.Id}}' "$img" 2>/dev/null || true)"
+
+  if [ -n "$before_id" ] && [ -z "$GHCR_USER" ] && [ -z "$GHCR_PASS" ]; then
+    local remote_digest=""
+    remote_digest="$(get_ghcr_remote_digest "$img" || true)"
+    if [ -n "$remote_digest" ]; then
+      local local_digests=""
+      local_digests="$(docker image inspect --format '{{range .RepoDigests}}{{.}}{{"\n"}}{{end}}' "$img" 2>/dev/null || true)"
+      if printf '%s\n' "$local_digests" | grep -Fq "@${remote_digest}"; then
+        log_success "Image '$svc' sudah versi terbaru (${remote_digest:0:19}...), lewati pull."
+        return 0
+      fi
+    fi
+  fi
+
+  pull_service_image "$svc" "$img"
+  local after_id=""
+  after_id="$(docker image inspect --format '{{.Id}}' "$img" 2>/dev/null || true)"
+  if [ "$before_id" = "$after_id" ] && [ -n "$before_id" ]; then
+    IMAGES_UPDATED=false
+    log_success "Image '$svc' tidak berubah (digest sama)."
+  fi
+}
+
+ensure_infra_image_idempotent() {
+  local svc="$1"
+  local img="$2"
+
+  if [ "$PULL_ALL" = true ] && [ "$NO_PULL" != true ]; then
+    pull_service_image "$svc" "$img"
+    return 0
+  fi
+
+  if docker image inspect "$img" >/dev/null 2>&1; then
+    log_success "Image '$svc' ($img) sudah tersedia lokal, lewati pull."
+  else
+    pull_service_image "$svc" "$img"
+  fi
+}
+
+snapshot_running_state() {
+  local ids
+  ids="$(compose_cmd ps -q 2>/dev/null | sort || true)"
+  if [ -z "$ids" ]; then
+    printf ''
+    return 0
+  fi
+  # shellcheck disable=SC2086
+  docker inspect --format '{{.Name}}|{{.Image}}|{{.State.Status}}|{{.State.StartedAt}}' $ids 2>/dev/null | sort || true
+}
+
+ensure_infra_image_idempotent "postgres" "pgvector/pgvector:pg16"
+ensure_infra_image_idempotent "redis" "redis:7-alpine"
+if [ "$WITH_N8N" = true ]; then
+  ensure_infra_image_idempotent "n8n" "docker.n8n.io/n8nio/n8n:latest"
+fi
+if [ "$WITH_LITELLM" = true ]; then
+  ensure_infra_image_idempotent "litellm" "ghcr.io/berriai/litellm:main-latest"
+fi
+if [ "$WITH_OLLAMA" = true ]; then
+  ensure_infra_image_idempotent "ollama" "ollama/ollama:latest"
+fi
+ensure_app_image_idempotent
+
+log_info "Menyelaraskan stack produksi Security Auditing Bot..."
 if [ "$WITH_LITELLM" != true ] && docker ps -a --format '{{.Names}}' | grep -wq "^litellm-proxy$"; then
   log_info "Menghentikan container 'litellm-proxy' (tidak dibutuhkan karena LLM_PROVIDER=${LLM_PROVIDER_VAL})..."
   docker rm -f litellm-proxy >/dev/null 2>&1 || true
@@ -342,45 +462,61 @@ if [ "$WITH_N8N" != true ] && docker ps -a --format '{{.Names}}' | grep -wq "^n8
   log_info "Menghentikan container 'n8n-orchestrator' (nonaktif untuk hemat RAM/CPU; aktifkan via ENABLE_N8N=true atau --with-n8n)..."
   docker rm -f n8n-orchestrator >/dev/null 2>&1 || true
 fi
-compose_cmd up -d --remove-orphans
 
-log_info "Membersihkan dangling image lama..."
-docker image prune -f >/dev/null 2>&1 || true
+STATE_BEFORE="$(snapshot_running_state)"
+compose_cmd up -d --remove-orphans
+STATE_AFTER="$(snapshot_running_state)"
+
+if [ "$STATE_BEFORE" = "$STATE_AFTER" ] && [ -n "$STATE_AFTER" ]; then
+  log_success "Tidak ada perubahan image/konfigurasi; seluruh container tetap berjalan tanpa recreate."
+elif [ "$IMAGES_UPDATED" = true ]; then
+  log_info "Membersihkan dangling image lama..."
+  docker image prune -f >/dev/null 2>&1 || true
+fi
 
 # ------------------------------------------------------------------------------
 # 7. Validasi Kesiapan Layanan (Healthcheck & Readiness)
 # ------------------------------------------------------------------------------
-log_info "Menunggu database PostgreSQL siap..."
 DB_CONTAINER=$(compose_cmd ps -q postgres 2>/dev/null || true)
 if [ -n "$DB_CONTAINER" ]; then
-  DB_ATTEMPTS=0
-  DB_MAX_ATTEMPTS=20
-  while [ "$DB_ATTEMPTS" -lt "$DB_MAX_ATTEMPTS" ]; do
-    DB_STATUS=$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}' "$DB_CONTAINER" 2>/dev/null || echo "starting")
-    if [ "$DB_STATUS" = "healthy" ] || [ "$DB_STATUS" = "running" ]; then
-      log_success "Database PostgreSQL siap ($DB_STATUS)."
+  DB_STATUS=$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}' "$DB_CONTAINER" 2>/dev/null || echo "starting")
+  if [ "$DB_STATUS" = "healthy" ] || [ "$DB_STATUS" = "running" ]; then
+    log_success "Database PostgreSQL siap ($DB_STATUS)."
+  else
+    log_info "Menunggu database PostgreSQL siap..."
+    DB_ATTEMPTS=0
+    DB_MAX_ATTEMPTS=20
+    while [ "$DB_ATTEMPTS" -lt "$DB_MAX_ATTEMPTS" ]; do
+      DB_STATUS=$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}' "$DB_CONTAINER" 2>/dev/null || echo "starting")
+      if [ "$DB_STATUS" = "healthy" ] || [ "$DB_STATUS" = "running" ]; then
+        log_success "Database PostgreSQL siap ($DB_STATUS)."
+        break
+      fi
+      sleep 2
+      DB_ATTEMPTS=$((DB_ATTEMPTS + 1))
+    done
+  fi
+fi
+
+if compose_cmd exec -T "$AGENT_CONTAINER" curl -fsS http://127.0.0.1:8000/health 2>/dev/null | grep -q '"healthy"'; then
+  log_success "$AGENT_CONTAINER merespon healthy!"
+else
+  log_info "Menunggu $AGENT_CONTAINER siap melayani traffic..."
+  ATTEMPTS=0
+  MAX_ATTEMPTS=45
+
+  until compose_cmd exec -T "$AGENT_CONTAINER" curl -fsS http://127.0.0.1:8000/health 2>/dev/null | grep -q '"healthy"'; do
+    ATTEMPTS=$((ATTEMPTS + 1))
+    if [ "$ATTEMPTS" -ge "$MAX_ATTEMPTS" ]; then
+      log_warn "Aplikasi membutuhkan waktu lebih lama untuk bootstrap. Cek log dengan: docker compose -f $COMPOSE_FILE logs -f $AGENT_CONTAINER"
       break
     fi
     sleep 2
-    DB_ATTEMPTS=$((DB_ATTEMPTS + 1))
   done
-fi
 
-log_info "Menunggu $AGENT_CONTAINER siap melayani traffic..."
-ATTEMPTS=0
-MAX_ATTEMPTS=45
-
-until compose_cmd exec -T "$AGENT_CONTAINER" curl -fsS http://127.0.0.1:8000/health 2>/dev/null | grep -q '"healthy"'; do
-  ATTEMPTS=$((ATTEMPTS + 1))
-  if [ "$ATTEMPTS" -ge "$MAX_ATTEMPTS" ]; then
-    log_warn "Aplikasi membutuhkan waktu lebih lama untuk bootstrap. Cek log dengan: docker compose -f $COMPOSE_FILE logs -f $AGENT_CONTAINER"
-    break
+  if [ "$ATTEMPTS" -lt "$MAX_ATTEMPTS" ]; then
+    log_success "$AGENT_CONTAINER merespon healthy!"
   fi
-  sleep 2
-done
-
-if [ "$ATTEMPTS" -lt "$MAX_ATTEMPTS" ]; then
-  log_success "$AGENT_CONTAINER merespon healthy!"
 fi
 
 echo -e "${GREEN}${BOLD}"

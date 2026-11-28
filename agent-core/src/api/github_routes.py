@@ -7,7 +7,7 @@ import urllib.parse
 import httpx
 import logging
 from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from pathlib import Path
@@ -244,6 +244,7 @@ async def github_oauth_login(request: Request):
         f"&redirect_uri={urllib.parse.quote_plus(redirect_uri)}"
         f"&scope={urllib.parse.quote_plus(scope)}"
         f"&state={urllib.parse.quote_plus(state)}"
+        f"&prompt=select_account"
     )
     response = RedirectResponse(url=auth_url, status_code=307)
     response.set_cookie(
@@ -397,14 +398,43 @@ async def connect_github_token(req: ConnectTokenRequest) -> Dict[str, Any]:
     }
 
 
+async def _revoke_github_oauth_grant(token: Optional[str]) -> None:
+    """Best-effort revocation of GitHub OAuth grant so next login prompts account selection/consent."""
+    client_id = (settings.github_client_id or "").strip()
+    client_secret = (settings.github_client_secret or "").strip()
+    if not token or not client_id or not client_secret:
+        return
+
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            await client.request(
+                "DELETE",
+                f"https://api.github.com/applications/{client_id}/grant",
+                auth=(client_id, client_secret),
+                headers={"Accept": "application/vnd.github+json", "User-Agent": "Autonomous-Security-Bot"},
+                json={"access_token": token},
+            )
+    except Exception as exc:
+        logger.debug(f"Could not revoke GitHub OAuth grant: {exc}")
+
+
+@github_router.post("/logout")
 @github_router.post("/disconnect")
-async def disconnect_github() -> Dict[str, Any]:
-    """Disconnect active GitHub session."""
+async def logout_github(response: Response) -> Dict[str, Any]:
+    """Log out of the active GitHub session, revoke OAuth grant when applicable, and clear persisted state."""
     global ACTIVE_AUTH_METHOD
+    current_token = _get_active_token()
+    current_method = ACTIVE_AUTH_METHOD
+
     settings.github_token = None
-    if "GITHUB_TOKEN" in os.environ:
-        del os.environ["GITHUB_TOKEN"]
+    os.environ.pop("GITHUB_TOKEN", None)
     _clear_persistent_token()
+    _OAUTH_PENDING_STATES.clear()
+    response.delete_cookie(OAUTH_STATE_COOKIE_NAME, path="/api/github/oauth/callback")
+
+    if current_method == "oauth" and current_token:
+        await _revoke_github_oauth_grant(current_token)
+
     try:
         from ..db.auth_db import delete_auth_session
         await delete_auth_session("github")
@@ -412,7 +442,8 @@ async def disconnect_github() -> Dict[str, Any]:
         logger.warning(f"Could not remove GitHub session from DB: {dbe}")
     return {
         "status": "disconnected",
-        "message": "GitHub connection removed."
+        "logged_out": True,
+        "message": "GitHub account logged out."
     }
 
 

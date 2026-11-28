@@ -45,6 +45,35 @@ def test_github_oauth_login_configured(monkeypatch):
     location = response.headers.get("location")
     assert "github.com/login/oauth/authorize" in location
     assert "client_id=dummy-client-123" in location
+    assert "prompt=select_account" in location
+
+
+def test_github_logout_revokes_oauth_grant_and_clears_session(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+    import src.api.github_routes as gh_routes
+    from src.config import settings
+
+    token_file = tmp_path / "github_token"
+    monkeypatch.setattr(gh_routes, "_get_persistent_token_paths", lambda: [token_file])
+    monkeypatch.setattr("src.api.auth.settings.dashboard_auth_token", None)
+    monkeypatch.setattr(settings, "github_client_id", "dummy-client-123")
+    monkeypatch.setattr(settings, "github_client_secret", "dummy-secret-456")
+
+    gh_routes._save_persistent_token("gho_active_oauth_token", method="oauth")
+    monkeypatch.setattr(settings, "github_token", "gho_active_oauth_token")
+
+    revoke_mock = AsyncMock()
+    monkeypatch.setattr(gh_routes, "_revoke_github_oauth_grant", revoke_mock)
+
+    resp = client.post("/api/github/logout")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "disconnected"
+    assert data["logged_out"] is True
+    assert not token_file.exists()
+    assert settings.github_token is None
+    revoke_mock.assert_awaited_once_with("gho_active_oauth_token")
+    monkeypatch.setattr(gh_routes, "DISCONNECTED_BY_USER", False)
 
 
 def test_github_oauth_callback_error():

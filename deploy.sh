@@ -177,13 +177,50 @@ ensure_prod_network_and_ghcr() {
         info "Creating external network: universal..."
         docker network create universal >/dev/null
     fi
-    local ghcr_user ghcr_pass
+}
+
+pull_prod_idempotent() {
+    local ghcr_user ghcr_pass agent_img
     ghcr_user="$(env_get GHCR_USERNAME)"
     ghcr_pass="$(env_get GHCR_TOKEN)"
+    agent_img="$(env_get AGENT_CORE_IMAGE)"
+    agent_img="${agent_img:-ghcr.io/setiawanboedy/security-auditing-agent-core:latest}"
+
+    for pair in "postgres:pgvector/pgvector:pg16" "redis:redis:7-alpine"; do
+        local svc="${pair%%:*}"
+        local img="${pair#*:}"
+        if docker image inspect "$img" >/dev/null 2>&1; then
+            ok "Image '${svc}' (${img}) already present locally; skipping pull."
+        else
+            info "Pulling missing base image '${svc}' (${img})..."
+            dc pull "$svc"
+        fi
+    done
+
     if [ -n "$ghcr_user" ] && [ -n "$ghcr_pass" ]; then
         info "Logging in to ghcr.io as ${ghcr_user}..."
         printf '%s\n' "$ghcr_pass" | docker login ghcr.io -u "$ghcr_user" --password-stdin
     fi
+
+    if docker image inspect "$agent_img" >/dev/null 2>&1 && [ -z "$ghcr_user" ] && [ -z "$ghcr_pass" ] && command -v curl >/dev/null 2>&1 && [[ "$agent_img" == ghcr.io/*/* ]] && [[ "$agent_img" != *@* ]]; then
+        local rest="${agent_img#ghcr.io/}"
+        local repo="${rest%%:*}"
+        local tag="latest"
+        [[ "$rest" == *:* ]] && tag="${rest##*:}"
+        local token remote_digest local_digests
+        token="$(curl -fsSL --max-time 8 "https://ghcr.io/token?scope=repository:${repo}:pull" 2>/dev/null | sed -n 's/.*"token":"\([^"]*\)".*/\1/p' || true)"
+        if [ -n "$token" ]; then
+            remote_digest="$(curl -fsSI --max-time 8 -H "Authorization: Bearer ${token}" -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json" "https://ghcr.io/v2/${repo}/manifests/${tag}" 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}' | tail -n 1 || true)"
+            local_digests="$(docker image inspect --format '{{range .RepoDigests}}{{.}}{{"\n"}}{{end}}' "$agent_img" 2>/dev/null || true)"
+            if [ -n "$remote_digest" ] && printf '%s\n' "$local_digests" | grep -Fq "@${remote_digest}"; then
+                ok "Image '${AGENT_CONTAINER}' is already up-to-date (${remote_digest:0:19}...); skipping pull."
+                return 0
+            fi
+        fi
+    fi
+
+    info "Pulling '${AGENT_CONTAINER}' (${agent_img})..."
+    dc pull "$AGENT_CONTAINER"
 }
 
 dc() {
@@ -389,8 +426,8 @@ cmd_deploy() {
     prepare_dirs
     if [ "$PROD_MODE" = true ]; then
         ensure_prod_network_and_ghcr
-        info "Pulling GHCR images and starting production stack..."
-        dc pull
+        pull_prod_idempotent
+        info "Syncing production stack..."
         dc up -d --remove-orphans
     else
         write_prod_override
@@ -416,8 +453,8 @@ cmd_update() {
     prepare_dirs
     if [ "$PROD_MODE" = true ]; then
         ensure_prod_network_and_ghcr
-        info "Pulling latest GHCR images and restarting production stack..."
-        dc pull
+        pull_prod_idempotent
+        info "Syncing production stack..."
         dc up -d --remove-orphans
     else
         write_prod_override
