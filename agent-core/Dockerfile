@@ -30,8 +30,19 @@ RUN install -m 0755 -d /etc/apt/keyrings \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Trivy CLI (pinned release version for reproducible builds)
-ARG TRIVY_VERSION=0.58.1
-RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin "v${TRIVY_VERSION}"
+ARG TRIVY_VERSION=0.76.2
+RUN ARCH="$(dpkg --print-architecture)" \
+    && case "$ARCH" in \
+        amd64) TRIVY_ARCH="64bit" ;; \
+        arm64) TRIVY_ARCH="ARM64" ;; \
+        *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
+    esac \
+    && mkdir -p /tmp/trivy \
+    && curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${TRIVY_ARCH}.tar.gz" -o /tmp/trivy/trivy.tar.gz \
+    && tar -xzf /tmp/trivy/trivy.tar.gz -C /tmp/trivy \
+    && install -m 0755 /tmp/trivy/trivy /usr/local/bin/trivy \
+    && rm -rf /tmp/trivy \
+    && trivy --version
 
 # Install Antigravity CLI (agy)
 RUN curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin
