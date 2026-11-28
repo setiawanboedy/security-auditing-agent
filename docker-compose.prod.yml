@@ -1,0 +1,166 @@
+services:
+  # --- Orchestrator & HITL Layer (Internal / Localhost only) ---
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: n8n-orchestrator
+    restart: unless-stopped
+    environment:
+      - N8N_BASIC_AUTH_ACTIVE=${N8N_BASIC_AUTH_ACTIVE:-true}
+      - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER:-admin}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD:-admin}
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:-secret-encryption-key}
+      - EXECUTIONS_MODE=${EXECUTIONS_MODE:-regular}
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_DATABASE=${POSTGRES_DB:-security_bot}
+      - DB_POSTGRESDB_USER=${POSTGRES_USER:-secbot}
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD:-change_this_secure_password}
+      - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5678/}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./n8n_data:/home/node/.n8n
+    ports:
+      - "127.0.0.1:${N8N_PORT:-5678}:5678"
+    networks:
+      - internal-network
+
+  # --- Agent Runtime & Scanning Core (GHCR Image + Cloudflare Tunnel Network) ---
+  security-agent-core:
+    image: ${AGENT_CORE_IMAGE:-ghcr.io/setiawanboedy/security-auditing-agent-core:latest}
+    container_name: security-agent-core
+    restart: unless-stopped
+    environment:
+      - LLM_PROVIDER=${LLM_PROVIDER:-litellm}
+      - POSTGRES_URL=${POSTGRES_URL:-postgresql://secbot:change_this_secure_password@postgres:5432/security_bot}
+      - REDIS_URL=redis://redis:6379/0
+      - LITELLM_ENDPOINT=${LITELLM_ENDPOINT:-http://litellm:4000}
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+      - DOCKER_HOST=unix:///var/run/docker.sock
+      - GITHUB_TOKEN=${GITHUB_TOKEN}
+      - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID}
+      - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET}
+      - GITHUB_OAUTH_REDIRECT_URI=${GITHUB_OAUTH_REDIRECT_URI:-http://localhost:8000/api/github/oauth/callback}
+      - WORKSPACE_PATH=/app/workspace
+      - SANDBOX_STAGING_DIR=${SANDBOX_STAGING_DIR:-/sandbox_staging}
+      - SANDBOX_STAGING_VOLUME=${SANDBOX_STAGING_VOLUME:-secbot_sandbox_staging}
+      - DASHBOARD_AUTH_TOKEN=${DASHBOARD_AUTH_TOKEN:-}
+      - N8N_CALLBACK_SECRET=${N8N_CALLBACK_SECRET:-}
+      - TELEGRAM_WEBHOOK_SECRET=${TELEGRAM_WEBHOOK_SECRET:-}
+      - ENABLE_WEB_TERMINAL=${ENABLE_WEB_TERMINAL:-false}
+      - RUNNING_IN_DOCKER=true
+      - CONTAINER_NAME=security-agent-core
+      - N8N_WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://n8n:5678/webhook}
+      - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5678/}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./workspace:/app/workspace
+      - sandbox_staging:/sandbox_staging
+      - ./.gemini-session:/root/.gemini
+      - ./.gemini-session:/app/workspace/.gemini
+      - ./.gemini-session/keyrings:/root/.local/share/keyrings
+      - ./.gemini-session/keyrings:/app/workspace/.local/share/keyrings
+      - ./.env:/app/.env:ro
+    ports:
+      - "127.0.0.1:${AGENT_CORE_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      litellm:
+        condition: service_started
+    networks:
+      - internal-network
+      - universal
+
+  # --- LLM Gateway Layer ---
+  litellm:
+    image: ghcr.io/berriai/litellm:main-latest
+    container_name: litellm-proxy
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-secbot}:${POSTGRES_PASSWORD:-change_this_secure_password}@postgres:5432/${POSTGRES_DB:-security_bot}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - OLLAMA_API_BASE=${OLLAMA_API_BASE:-http://ollama:11434}
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+    volumes:
+      - ./litellm-config.yaml:/app/config.yaml
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - internal-network
+
+  # --- Optional Local Open-Source LLM Service (Ollama) ---
+  # Disabled by default to save 3.4GB download when using AGY / Cloud LLM.
+  # To enable Ollama: docker compose -f docker-compose.prod.yml --profile ollama up -d
+  ollama:
+    profiles:
+      - ollama
+    image: ollama/ollama:latest
+    container_name: ollama-local
+    restart: unless-stopped
+    volumes:
+      - ./ollamadata:/root/.ollama
+    ports:
+      - "127.0.0.1:11434:11434"
+    networks:
+      - internal-network
+
+  # --- Data & Queue Storage Layer ---
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: postgres-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-secbot}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change_this_secure_password}
+      - POSTGRES_DB=${POSTGRES_DB:-security_bot}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - internal-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-secbot} -d ${POSTGRES_DB:-security_bot}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis-queue
+    restart: unless-stopped
+    volumes:
+      - redisdata:/data
+    networks:
+      - internal-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+networks:
+  internal-network:
+    driver: bridge
+  universal:
+    external: true
+
+volumes:
+  pgdata:
+  redisdata:
+  sandbox_staging:
+    name: secbot_sandbox_staging

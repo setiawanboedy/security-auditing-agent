@@ -125,4 +125,21 @@ def test_github_disconnect_stays_disconnected_even_if_env_token_exists(monkeypat
     monkeypatch.setattr(gh_routes, "DISCONNECTED_BY_USER", False)
 
 
+def test_github_oauth_callback_rejects_missing_or_invalid_csrf_state(monkeypatch):
+    from src.config import settings
+    monkeypatch.setattr(settings, "github_client_id", "dummy-client-123")
+    monkeypatch.setattr(settings, "github_client_secret", "dummy-secret-456")
+
+    # Missing state parameter must be rejected before token exchange
+    res_missing = client.get("/api/github/oauth/callback?code=fake-code", follow_redirects=False)
+    assert res_missing.status_code == 302
+    assert "Invalid+or+expired+OAuth+state" in res_missing.headers.get("location", "")
+
+    # Forged state parameter must also be rejected
+    res_forged = client.get("/api/github/oauth/callback?code=fake-code&state=forged-csrf-state", follow_redirects=False)
+    assert res_forged.status_code == 302
+    assert "Invalid+or+expired+OAuth+state" in res_forged.headers.get("location", "")
+
+
+
 

@@ -2,6 +2,7 @@ import uuid
 import re
 import logging
 import asyncio
+from pathlib import Path
 from typing import Dict, Any, Optional, List
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Request
@@ -26,13 +27,25 @@ from .auth import (
     PUBLIC_EXEMPT_PATHS,
     extract_http_token,
     get_configured_auth_token,
+    get_configured_telegram_webhook_secret,
+    is_https_request,
     is_valid_auth_token,
+    is_valid_callback_secret,
+    is_valid_telegram_webhook_secret,
 )
 from .terminal import terminal_router
 from .dashboard import dashboard_router
 from .github_routes import github_router
 from .telegram_bot import telegram_service
-from .store import RUNS_STORE, sync_all_from_db, persist_run, ACTIVE_RUN_TASKS
+from .store import (
+    RUNS_STORE,
+    sync_all_from_db,
+    persist_run,
+    ACTIVE_RUN_TASKS,
+    stop_run_by_id,
+    delete_run_by_id,
+    clear_finished_runs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +61,11 @@ async def lifespan(app: FastAPI):
     telegram_service.nodes = nodes
     await telegram_service.start()
     yield
+    for task in list(ACTIVE_RUN_TASKS.values()):
+        if task and not task.done():
+            task.cancel()
+    if ACTIVE_RUN_TASKS:
+        await asyncio.gather(*ACTIVE_RUN_TASKS.values(), return_exceptions=True)
     await telegram_service.stop()
     await close_db_pool()
 
@@ -64,7 +82,11 @@ app = FastAPI(
 async def dashboard_auth_middleware(request: Request, call_next):
     """Enforce DASHBOARD_AUTH_TOKEN on HTTP routes when configured."""
     token = get_configured_auth_token()
-    if token and request.url.path not in PUBLIC_EXEMPT_PATHS:
+    is_telegram_webhook_with_secret = (
+        request.url.path == "/api/telegram/webhook"
+        and bool(get_configured_telegram_webhook_secret())
+    )
+    if token and request.url.path not in PUBLIC_EXEMPT_PATHS and not is_telegram_webhook_with_secret:
         candidate = extract_http_token(request)
         if not is_valid_auth_token(candidate):
             return JSONResponse(
@@ -78,6 +100,7 @@ async def dashboard_auth_middleware(request: Request, call_next):
             value=token,
             httponly=True,
             samesite="lax",
+            secure=is_https_request(request),
             path="/",
         )
     return response
@@ -190,6 +213,23 @@ async def execute_agent_pipeline(run_id: str, initial_state: SecurityAgentState)
         ACTIVE_RUN_TASKS.pop(run_id, None)
 
 
+def _resolve_safe_work_dir(run_id: str, repo_name: str, requested_work_dir: Optional[str]) -> str:
+    """Resolve an isolated per-run workspace directory and block path traversal outside workspace_path."""
+    workspace_root = Path(settings.workspace_path).resolve()
+    safe_repo = re.sub(r"[^a-zA-Z0-9._\-]", "_", repo_name).strip("._") or "repo"
+
+    if requested_work_dir:
+        candidate = Path(requested_work_dir).resolve()
+        if not candidate.is_relative_to(workspace_root):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid work_dir: must be contained within configured WORKSPACE_PATH.",
+            )
+        return str(candidate)
+
+    return str(workspace_root / run_id / safe_repo)
+
+
 async def dispatch_single_scan(
     repo_url: str,
     target_branch: Optional[str] = "main",
@@ -198,7 +238,7 @@ async def dispatch_single_scan(
     """Shared core function to initialize and queue an autonomous audit run."""
     run_id = f"run-{uuid.uuid4().hex[:8]}"
     repo_name = repo_url.rstrip("/").split("/")[-1].replace(".git", "")
-    resolved_work_dir = work_dir or f"{settings.workspace_path}/{repo_name}"
+    resolved_work_dir = _resolve_safe_work_dir(run_id, repo_name, work_dir)
 
     initial_state = SecurityAgentState(
         run_id=run_id,
@@ -370,55 +410,10 @@ async def dispatch_batch_scans(request: BatchScanTriggerRequest) -> Dict[str, An
 
 
 @app.post("/scan/stop")
-@app.post("/api/scan/stop")
 @app.post("/scan/stop/{run_id}")
-@app.post("/api/scan/{run_id}/stop")
 async def stop_pipeline_run(run_id: Optional[str] = None) -> Dict[str, Any]:
     """Stop/cancel an actively running or queued security pipeline run."""
-    target_run_id = run_id
-    if not target_run_id:
-        for r_id in reversed(list(RUNS_STORE.keys())):
-            if RUNS_STORE[r_id].get("status") in ("RUNNING", "QUEUED"):
-                target_run_id = r_id
-                break
-
-    if not target_run_id:
-        return {
-            "status": "idle",
-            "message": "No active or queued pipeline runs to stop."
-        }
-
-    if target_run_id not in RUNS_STORE:
-        raise HTTPException(status_code=404, detail=f"Pipeline run {target_run_id} not found.")
-
-    run_data = RUNS_STORE[target_run_id]
-    current_status = run_data.get("status")
-
-    if current_status in ("COMPLETED", "FAILED", "STOPPED", "REJECTED", "PR_CREATED"):
-        return {
-            "run_id": target_run_id,
-            "status": current_status,
-            "message": f"Pipeline run {target_run_id} is already in terminal state: {current_status}."
-        }
-
-    # Cancel active asyncio task if present
-    task = ACTIVE_RUN_TASKS.get(target_run_id)
-    if task and not task.done():
-        task.cancel()
-
-    run_data["status"] = "STOPPED"
-    run_data["error"] = "Pipeline execution was stopped by user."
-    from ..graph.step_logger import StepLogger
-    step_logger = StepLogger(target_run_id)
-    step_logger.stop_all_steps("Pipeline execution was stopped by user.")
-    await persist_run(target_run_id)
-
-    logger.info(f"Pipeline run {target_run_id} stopped by user.")
-    return {
-        "run_id": target_run_id,
-        "status": "STOPPED",
-        "message": f"Pipeline run {target_run_id} successfully stopped."
-    }
+    return await stop_run_by_id(run_id)
 
 
 @app.get("/scan/status/{run_id}")
@@ -439,49 +434,22 @@ async def list_runs() -> List[Dict[str, Any]]:
 @app.delete("/api/runs/{run_id}")
 async def delete_run_endpoint(run_id: str) -> Dict[str, Any]:
     """Delete a single pipeline run from store and PostgreSQL database."""
-    if run_id not in RUNS_STORE:
-        raise HTTPException(status_code=404, detail="Scan run not found.")
-
-    run_data = RUNS_STORE[run_id]
-    if run_data.get("status") in ("RUNNING", "QUEUED"):
-        raise HTTPException(status_code=400, detail="Cannot delete an active or queued run. Stop it first.")
-
-    RUNS_STORE.pop(run_id, None)
-    from ..db.pipeline_db import delete_pipeline_run
-    await delete_pipeline_run(run_id)
-
-    return {
-        "status": "deleted",
-        "run_id": run_id,
-        "message": f"Run {run_id} successfully deleted."
-    }
+    return await delete_run_by_id(run_id)
 
 
 @app.post("/api/runs/clear")
 @app.delete("/api/runs/clear")
 async def clear_finished_runs_endpoint() -> Dict[str, Any]:
     """Prune all completed, stopped, failed, or merged runs from store and PostgreSQL."""
-    to_delete = [
-        r_id for r_id, r in list(RUNS_STORE.items())
-        if r.get("status") not in ("RUNNING", "QUEUED")
-    ]
-    for r_id in to_delete:
-        RUNS_STORE.pop(r_id, None)
-
-    from ..db.pipeline_db import clear_finished_pipeline_runs
-    db_count = await clear_finished_pipeline_runs()
-
-    return {
-        "status": "cleared",
-        "deleted_count": max(len(to_delete), db_count),
-        "message": f"Successfully cleared {max(len(to_delete), db_count)} finished runs."
-    }
-
+    return await clear_finished_runs()
 
 
 @app.post("/remediate/callback")
-async def handle_human_callback(request: ApprovalCallbackRequest) -> Dict[str, Any]:
+async def handle_human_callback(request: ApprovalCallbackRequest, http_request: Request) -> Dict[str, Any]:
     """Callback endpoint for n8n when a human clicks Approve or Reject on Telegram/Slack."""
+    if not is_valid_callback_secret(http_request):
+        raise HTTPException(status_code=401, detail="Unauthorized: invalid callback secret.")
+
     run_id = request.run_id
     if run_id not in RUNS_STORE:
         raise HTTPException(status_code=404, detail="Scan run not found.")
@@ -535,7 +503,7 @@ async def handle_human_callback(request: ApprovalCallbackRequest) -> Dict[str, A
                     }
 
         # If no PR exists yet, deliver PR
-        current_state = SecurityAgentState(**current_state_dict)
+        SecurityAgentState(**current_state_dict)
         delivery_res = await nodes.pr_delivery_node(current_state_dict)
         pr_url = delivery_res.get("pr_url")
         run_data["pr_url"] = pr_url
@@ -556,8 +524,10 @@ async def handle_human_callback(request: ApprovalCallbackRequest) -> Dict[str, A
 
 
 @app.post("/api/telegram/webhook")
-async def handle_telegram_webhook(request: Dict[str, Any]) -> Dict[str, Any]:
+async def handle_telegram_webhook(request: Dict[str, Any], http_request: Request) -> Dict[str, Any]:
     """Webhook endpoint for receiving Telegram updates directly if webhook mode is used."""
+    if not is_valid_telegram_webhook_secret(http_request):
+        raise HTTPException(status_code=401, detail="Unauthorized: invalid Telegram webhook secret.")
     if "callback_query" in request:
         asyncio.create_task(telegram_service.process_callback_query(request["callback_query"]))
     elif "message" in request:

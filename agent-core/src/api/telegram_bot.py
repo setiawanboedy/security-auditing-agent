@@ -28,7 +28,23 @@ class TelegramBotService:
         self._http_client: Optional[httpx.AsyncClient] = None
 
     def is_configured(self) -> bool:
+        if not self.bot_token:
+            env_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+            if env_token:
+                self.bot_token = env_token
+                self.api_base = f"https://api.telegram.org/bot{self.bot_token}"
+        if not self.default_chat_id:
+            env_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+            if env_chat:
+                self.default_chat_id = env_chat
         return bool(self.bot_token)
+
+    def _is_authorized_chat(self, chat_id: Optional[str | int]) -> bool:
+        """Fail-closed authorization: require TELEGRAM_CHAT_ID to be configured and match caller."""
+        authorized_chat_id = (self.default_chat_id or os.environ.get("TELEGRAM_CHAT_ID", "")).strip()
+        if not authorized_chat_id or chat_id is None:
+            return False
+        return str(chat_id) == str(authorized_chat_id)
 
     async def start(self):
         """Start the Telegram long-polling background worker."""
@@ -285,11 +301,7 @@ class TelegramBotService:
                 if v_id and (v_id == suffix or suffix in v_id or v_id in suffix):
                     return r_id
 
-        # Pattern 3: Fallback - most recent run with active remediation or verification
-        for r_id, r_data in reversed(list(RUNS_STORE.items())):
-            if r_data.get("is_verified") or r_data.get("state", {}).get("is_verified"):
-                return r_id
-
+        # Do NOT fall back to an arbitrary recent verified run — clicking a stale button must never act on another repo.
         return None
 
     async def process_callback_query(self, cb: Dict[str, Any]):
@@ -298,12 +310,12 @@ class TelegramBotService:
         data = cb.get("data", "")
         from_user = cb.get("from", {})
         user_name = from_user.get("username") or from_user.get("first_name") or str(from_user.get("id"))
-        chat_id = cb.get("message", {}).get("chat", {}).get("id") or self.default_chat_id
+        chat_id = cb.get("message", {}).get("chat", {}).get("id")
 
         logger.info(f"[TelegramBot] Received callback_query from {user_name}: data='{data}'")
 
-        # Security check: authorize caller
-        if self.default_chat_id and str(chat_id) != str(self.default_chat_id):
+        # Security check: fail-closed caller authorization
+        if not self._is_authorized_chat(chat_id):
             await self.answer_callback_query(cb_id, text="Akses tidak diizinkan.")
             return
 
@@ -691,13 +703,14 @@ class TelegramBotService:
     async def process_message(self, message: Dict[str, Any]):
         """Process incoming text commands."""
         text = message.get("text", "").strip()
-        chat_id = message.get("chat", {}).get("id") or self.default_chat_id
+        chat_id = message.get("chat", {}).get("id")
         if not text:
             return
 
-        # Security check: authorize caller
-        if self.default_chat_id and str(chat_id) != str(self.default_chat_id):
-            await self.send_message(chat_id, "[ACCESS DENIED] Akun Telegram ini tidak memiliki otorisasi.")
+        # Security check: fail-closed caller authorization
+        if not self._is_authorized_chat(chat_id):
+            if chat_id is not None:
+                await self.send_message(chat_id, "[ACCESS DENIED] Akun Telegram ini tidak memiliki otorisasi.")
             return
 
         lower_text = text.lower()

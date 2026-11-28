@@ -83,6 +83,8 @@ services:
       - SANDBOX_STAGING_DIR=${SANDBOX_STAGING_DIR:-/sandbox_staging}
       - SANDBOX_STAGING_VOLUME=${SANDBOX_STAGING_VOLUME:-secbot_sandbox_staging}
       - DASHBOARD_AUTH_TOKEN=${DASHBOARD_AUTH_TOKEN:-}
+      - N8N_CALLBACK_SECRET=${N8N_CALLBACK_SECRET:-}
+      - TELEGRAM_WEBHOOK_SECRET=${TELEGRAM_WEBHOOK_SECRET:-}
       - ENABLE_WEB_TERMINAL=${ENABLE_WEB_TERMINAL:-true}
       - RUNNING_IN_DOCKER=true
       - CONTAINER_NAME=security-agent-core
@@ -99,7 +101,6 @@ services:
       - ./.gemini-session/keyrings:/root/.local/share/keyrings
       - ./.gemini-session/keyrings:/app/workspace/.local/share/keyrings
       - ./.env:/app/.env:ro
-      - ./.env:/app/workspace/.env:ro
     ports:
       - "8000:8000"
     depends_on:

@@ -1,15 +1,19 @@
+import hmac
 import os
 import re
 import secrets
+import time
+import urllib.parse
 import httpx
 import logging
 from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from pathlib import Path
 
 from ..config import settings
+from .auth import is_https_request
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +23,41 @@ github_router = APIRouter(prefix="/api/github", tags=["github"])
 ACTIVE_AUTH_METHOD: Optional[str] = None
 # Prevents automatic env fallback reconnect after user explicitly disconnects
 DISCONNECTED_BY_USER: bool = False
+
+OAUTH_STATE_COOKIE_NAME = "secbot_oauth_state"
+OAUTH_STATE_TTL_SECONDS = 600
+_OAUTH_PENDING_STATES: Dict[str, float] = {}
+
+
+def _prune_expired_oauth_states(now: Optional[float] = None) -> None:
+    current = now if now is not None else time.time()
+    expired = [k for k, exp in _OAUTH_PENDING_STATES.items() if exp <= current]
+    for k in expired:
+        _OAUTH_PENDING_STATES.pop(k, None)
+
+
+def _issue_oauth_state() -> str:
+    now = time.time()
+    _prune_expired_oauth_states(now)
+    # Cap pending states to prevent unbounded memory growth
+    if len(_OAUTH_PENDING_STATES) >= 256:
+        oldest = min(_OAUTH_PENDING_STATES, key=_OAUTH_PENDING_STATES.get)
+        _OAUTH_PENDING_STATES.pop(oldest, None)
+    state = secrets.token_urlsafe(24)
+    _OAUTH_PENDING_STATES[state] = now + OAUTH_STATE_TTL_SECONDS
+    return state
+
+
+def _consume_oauth_state(state: Optional[str], cookie_state: Optional[str]) -> bool:
+    if not state:
+        return False
+    _prune_expired_oauth_states()
+    exp = _OAUTH_PENDING_STATES.pop(state, None)
+    if exp is None or exp <= time.time():
+        return False
+    if cookie_state and not hmac.compare_digest(cookie_state, state):
+        return False
+    return True
 
 
 class ConnectTokenRequest(BaseModel):
@@ -186,30 +225,42 @@ async def get_github_status() -> Dict[str, Any]:
 
 
 @github_router.get("/oauth/login")
-async def github_oauth_login():
+async def github_oauth_login(request: Request):
     """Redirect to official GitHub OAuth authorization page."""
     if not settings.github_client_id:
+        err_q = urllib.parse.quote_plus("GITHUB_CLIENT_ID dan GITHUB_CLIENT_SECRET belum dikonfigurasi di .env")
         return RedirectResponse(
-            url="/?github_error=GITHUB_CLIENT_ID+dan+GITHUB_CLIENT_SECRET+belum+dikonfigurasi+di+.env",
+            url=f"/?github_error={err_q}",
             status_code=302
         )
 
-    state = secrets.token_urlsafe(16)
+    state = _issue_oauth_state()
     redirect_uri = settings.github_oauth_redirect_uri or "http://localhost:8000/api/github/oauth/callback"
     scope = "repo,read:user"
 
     auth_url = (
         f"https://github.com/login/oauth/authorize"
-        f"?client_id={settings.github_client_id}"
-        f"&redirect_uri={redirect_uri}"
-        f"&scope={scope}"
-        f"&state={state}"
+        f"?client_id={urllib.parse.quote_plus(settings.github_client_id)}"
+        f"&redirect_uri={urllib.parse.quote_plus(redirect_uri)}"
+        f"&scope={urllib.parse.quote_plus(scope)}"
+        f"&state={urllib.parse.quote_plus(state)}"
     )
-    return RedirectResponse(url=auth_url, status_code=307)
+    response = RedirectResponse(url=auth_url, status_code=307)
+    response.set_cookie(
+        key=OAUTH_STATE_COOKIE_NAME,
+        value=state,
+        max_age=OAUTH_STATE_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_request(request),
+        path="/api/github/oauth/callback",
+    )
+    return response
 
 
 @github_router.get("/oauth/callback")
 async def github_oauth_callback(
+    request: Request,
     code: Optional[str] = Query(None),
     state: Optional[str] = Query(None),
     error: Optional[str] = Query(None),
@@ -221,10 +272,17 @@ async def github_oauth_callback(
     if error:
         err_msg = error_description or error
         logger.error(f"GitHub OAuth error: {err_msg}")
-        return RedirectResponse(url=f"/?github_error={err_msg}", status_code=302)
+        return RedirectResponse(url=f"/?github_error={urllib.parse.quote_plus(err_msg)}", status_code=302)
 
     if not code:
         return RedirectResponse(url="/?github_error=Missing+authorization+code", status_code=302)
+
+    cookie_state = request.cookies.get(OAUTH_STATE_COOKIE_NAME)
+    if not _consume_oauth_state(state, cookie_state):
+        logger.warning("Rejected GitHub OAuth callback due to missing, invalid, or expired CSRF state.")
+        resp = RedirectResponse(url="/?github_error=Invalid+or+expired+OAuth+state", status_code=302)
+        resp.delete_cookie(OAUTH_STATE_COOKIE_NAME, path="/api/github/oauth/callback")
+        return resp
 
     if not settings.github_client_id or not settings.github_client_secret:
         return RedirectResponse(url="/?github_error=OAuth+credentials+missing", status_code=302)
@@ -254,14 +312,16 @@ async def github_oauth_callback(
             except Exception as dbe:
                 logger.warning(f"Could not persist GitHub session to DB: {dbe}")
             logger.info("Successfully authenticated via official GitHub OAuth and persisted session to disk & PostgreSQL.")
-            return RedirectResponse(url="/?github=connected", status_code=302)
+            resp = RedirectResponse(url="/?github=connected", status_code=302)
+            resp.delete_cookie(OAUTH_STATE_COOKIE_NAME, path="/api/github/oauth/callback")
+            return resp
         else:
             err = data.get("error_description") or data.get("error") or "Token exchange failed"
             logger.error(f"GitHub OAuth token exchange failed: {err}")
-            return RedirectResponse(url=f"/?github_error={err}", status_code=302)
+            return RedirectResponse(url=f"/?github_error={urllib.parse.quote_plus(err)}", status_code=302)
     except Exception as e:
         logger.error(f"Exception during GitHub OAuth exchange: {e}")
-        return RedirectResponse(url=f"/?github_error={str(e)}", status_code=302)
+        return RedirectResponse(url=f"/?github_error={urllib.parse.quote_plus(str(e))}", status_code=302)
 
 
 @github_router.post("/reload-env")

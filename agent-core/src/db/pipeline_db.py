@@ -25,7 +25,7 @@ async def get_db_pool() -> Optional[asyncpg.Pool]:
             )
             logger.info("Connected to PostgreSQL for pipeline run persistence.")
         except Exception as e:
-            logger.warning(f"Failed to connect to PostgreSQL ({settings.postgres_url}): {e}")
+            logger.warning(f"Failed to connect to PostgreSQL: {type(e).__name__}: {e}")
             _DB_POOL = None
     return _DB_POOL
 
@@ -166,9 +166,16 @@ async def load_pipeline_runs(limit: int = 100) -> List[Dict[str, Any]]:
         run_id, repo_name, repo_url, target_branch, status, stage,
         steps, state, detected_vulns, is_verified, pr_url, error,
         created_at, updated_at
-    FROM pipeline_runs
-    ORDER BY created_at ASC
-    LIMIT $1;
+    FROM (
+        SELECT
+            run_id, repo_name, repo_url, target_branch, status, stage,
+            steps, state, detected_vulns, is_verified, pr_url, error,
+            created_at, updated_at
+        FROM pipeline_runs
+        ORDER BY created_at DESC
+        LIMIT $1
+    ) recent_runs
+    ORDER BY created_at ASC;
     """
 
     runs: List[Dict[str, Any]] = []

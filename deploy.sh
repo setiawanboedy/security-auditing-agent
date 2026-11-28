@@ -15,6 +15,7 @@
 #   down     stop the stack (data volumes are kept)
 #
 # Options (for deploy/update):
+#   --prod               use docker-compose.prod.yml (pull GHCR image + universal network)
 #   --domain HOST        set AGENT_CORE_HOST and N8N_HOST (domain or VPS IP)
 #   --email ADDRESS      set TRAEFIK_ACME_EMAIL for Let's Encrypt
 #   --with-ollama        also start the local Ollama LLM service
@@ -51,6 +52,7 @@ fi
 
 DOMAIN=""
 ACME_EMAIL=""
+PROD_MODE=false
 WITH_OLLAMA=false
 SKIP_DOCKER_INSTALL=false
 SKIP_FIREWALL=false
@@ -59,6 +61,7 @@ EXTRA_ARGS=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --prod)                PROD_MODE=true; shift ;;
         --domain)              DOMAIN="${2:-}"; shift 2 ;;
         --email)               ACME_EMAIL="${2:-}"; shift 2 ;;
         --with-ollama)         WITH_OLLAMA=true; shift ;;
@@ -86,12 +89,19 @@ env_get() {
 }
 
 env_set() {
-    # env_set KEY VALUE -> replace every KEY= line, or append. VALUE must not contain '|' or newline.
+    # env_set KEY VALUE -> replace every KEY= line, or append (safe for '&', '\', '|' in VALUE).
     local key="$1" value="$2"
     if grep -qE "^${key}=" "$ENV_FILE"; then
-        sed -i "s|^${key}=.*|${key}=${value}|" "$ENV_FILE"
+        local tmp_file
+        tmp_file="$(mktemp)"
+        awk -v k="$key" -v v="$value" '
+            index($0, k "=") == 1 { print k "=" v; next }
+            { print }
+        ' "$ENV_FILE" > "$tmp_file"
+        mv "$tmp_file" "$ENV_FILE"
+        chmod 600 "$ENV_FILE" 2>/dev/null || true
     else
-        echo "${key}=${value}" >> "$ENV_FILE"
+        printf '%s=%s\n' "$key" "$value" >> "$ENV_FILE"
     fi
 }
 
@@ -153,9 +163,27 @@ ensure_docker() {
 }
 
 compose_files() {
+    if [ "$PROD_MODE" = true ]; then
+        echo "-f docker-compose.prod.yml"
+        return 0
+    fi
     local files="-f docker-compose.yml"
     [ -f "$OVERRIDE_FILE" ] && files="$files -f $OVERRIDE_FILE"
     echo "$files"
+}
+
+ensure_prod_network_and_ghcr() {
+    if ! docker network inspect universal >/dev/null 2>&1; then
+        info "Creating external network: universal..."
+        docker network create universal >/dev/null
+    fi
+    local ghcr_user ghcr_pass
+    ghcr_user="$(env_get GHCR_USERNAME)"
+    ghcr_pass="$(env_get GHCR_TOKEN)"
+    if [ -n "$ghcr_user" ] && [ -n "$ghcr_pass" ]; then
+        info "Logging in to ghcr.io as ${ghcr_user}..."
+        printf '%s\n' "$ghcr_pass" | docker login ghcr.io -u "$ghcr_user" --password-stdin
+    fi
 }
 
 dc() {
@@ -173,17 +201,22 @@ prepare_env() {
         cp .env.example "$ENV_FILE"
         chmod 600 "$ENV_FILE"
 
-        local pg_pass n8n_pass n8n_key litellm_key
+        local pg_pass n8n_pass n8n_key litellm_key dash_token cb_secret tg_wh_secret
         pg_pass="$(gen_secret)"; n8n_pass="$(gen_secret)"
         n8n_key="$(gen_secret)"; litellm_key="sk-$(gen_secret)"
+        dash_token="$(gen_secret)"; cb_secret="$(gen_secret)"; tg_wh_secret="$(gen_secret)"
 
         env_set POSTGRES_PASSWORD "$pg_pass"
         env_set POSTGRES_URL "postgresql://$(env_get POSTGRES_USER):${pg_pass}@postgres:5432/$(env_get POSTGRES_DB)"
         env_set N8N_BASIC_AUTH_PASSWORD "$n8n_pass"
         env_set N8N_ENCRYPTION_KEY "$n8n_key"
         env_set LITELLM_MASTER_KEY "$litellm_key"
-        ok "Generated database, n8n and LiteLLM secrets."
-        warn "N8N admin password was generated. Read it from ${ENV_FILE} (N8N_BASIC_AUTH_PASSWORD)."
+        env_set DASHBOARD_AUTH_TOKEN "$dash_token"
+        env_set N8N_CALLBACK_SECRET "$cb_secret"
+        env_set TELEGRAM_WEBHOOK_SECRET "$tg_wh_secret"
+        env_set ENABLE_WEB_TERMINAL "false"
+        ok "Generated database, n8n, LiteLLM, Dashboard auth and webhook secrets (Web Terminal disabled by default)."
+        warn "Read generated DASHBOARD_AUTH_TOKEN and N8N_BASIC_AUTH_PASSWORD from ${ENV_FILE}."
     else
         chmod 600 "$ENV_FILE" 2>/dev/null || true
         ok "Using existing ${ENV_FILE}."
@@ -209,7 +242,7 @@ prepare_env() {
 validate_env() {
     local problems=0 key val
 
-    for key in POSTGRES_PASSWORD N8N_BASIC_AUTH_PASSWORD N8N_ENCRYPTION_KEY LITELLM_MASTER_KEY; do
+    for key in POSTGRES_PASSWORD N8N_BASIC_AUTH_PASSWORD N8N_ENCRYPTION_KEY LITELLM_MASTER_KEY DASHBOARD_AUTH_TOKEN; do
         val="$(env_get "$key")"
         case "$val" in
             ""|change_this_secure_password|change_n8n_password|generate_random_key_here|sk-litellm-master-key-here)
@@ -217,6 +250,10 @@ validate_env() {
                 problems=$((problems + 1)) ;;
         esac
     done
+
+    if [ "$(env_get ENABLE_WEB_TERMINAL)" = "true" ]; then
+        warn "ENABLE_WEB_TERMINAL=true in production exposes an interactive container shell. Set ENABLE_WEB_TERMINAL=false unless needed."
+    fi
 
     for key in AGENT_CORE_HOST; do
         val="$(env_get "$key")"
@@ -256,7 +293,7 @@ validate_env() {
 prepare_dirs() {
     info "Preparing persistent directories..."
     mkdir -p workspace n8n_data letsencrypt .gemini-session/keyrings ollamadata backups
-    chmod 777 workspace
+    chmod 755 workspace
     touch letsencrypt/acme.json
     chmod 600 letsencrypt/acme.json
     ok "Directories ready."
@@ -350,10 +387,17 @@ cmd_deploy() {
     prepare_env
     validate_env
     prepare_dirs
-    write_prod_override
-    configure_firewall
-    info "Building and starting services..."
-    dc up -d --build --remove-orphans
+    if [ "$PROD_MODE" = true ]; then
+        ensure_prod_network_and_ghcr
+        info "Pulling GHCR images and starting production stack..."
+        dc pull
+        dc up -d --remove-orphans
+    else
+        write_prod_override
+        configure_firewall
+        info "Building and starting services..."
+        dc up -d --build --remove-orphans
+    fi
     wait_healthy
     dc ps
     print_summary
@@ -370,9 +414,16 @@ cmd_update() {
     fi
     validate_env
     prepare_dirs
-    write_prod_override
-    info "Rebuilding and restarting services..."
-    dc up -d --build --remove-orphans
+    if [ "$PROD_MODE" = true ]; then
+        ensure_prod_network_and_ghcr
+        info "Pulling latest GHCR images and restarting production stack..."
+        dc pull
+        dc up -d --remove-orphans
+    else
+        write_prod_override
+        info "Rebuilding and restarting services..."
+        dc up -d --build --remove-orphans
+    fi
     wait_healthy
     docker image prune -f >/dev/null 2>&1 || true
     dc ps

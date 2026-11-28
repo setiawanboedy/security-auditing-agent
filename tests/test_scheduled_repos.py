@@ -195,3 +195,14 @@ def test_api_dispatch_batch_endpoint():
         data = resp.json()
         assert data["status"] == "dispatched"
         assert data["dispatched_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_save_scheduled_repositories_empty_list_deactivates_all(mock_pool):
+    pool, conn = mock_pool
+    with patch("src.db.schedule_db.get_db_pool", AsyncMock(return_value=pool)):
+        ok = await save_scheduled_repositories([])
+        assert ok is True
+        conn.execute.assert_called_once()
+        assert "is_active = FALSE" in conn.execute.call_args[0][0]
+

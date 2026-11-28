@@ -53,10 +53,8 @@ class StepLogger:
 
     def _trigger_db_sync(self):
         try:
-            import asyncio
-            from ..api.store import persist_run
-            loop = asyncio.get_running_loop()
-            loop.create_task(persist_run(self.run_id))
+            from ..api.store import schedule_persist_run
+            schedule_persist_run(self.run_id)
         except Exception:
             pass
 

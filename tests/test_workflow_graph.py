@@ -312,3 +312,66 @@ async def test_sandbox_verification_routes_stage1_registry_error_to_reflection()
     assert result["is_verified"] is False
     assert result["sandbox_skipped"] is False
 
+
+@pytest.mark.asyncio
+async def test_sandbox_verification_stage2_not_found_error_is_not_falsely_verified():
+    from unittest.mock import AsyncMock
+    from src.sandbox.docker_runner import TestRunResult
+
+    nodes = SecurityAgentNodes()
+    nodes.sandbox.run_tests = AsyncMock(return_value=TestRunResult(
+        passed=False,
+        exit_code=1,
+        stdout="FAILED tests/test_api.py::test_home",
+        stderr="AssertionError: HTTP 404 Not Found (config file not found)",
+        stage_failed="stage2_verify",
+        verification_mode="test",
+    ))
+
+    result = await nodes.sandbox_verification_node({
+        "work_dir": "/tmp/dummy",
+        "retry_count": 0,
+        "max_retries": 3,
+    })
+
+    assert result["is_verified"] is False
+    assert result["sandbox_skipped"] is False
+
+
+@pytest.mark.asyncio
+async def test_patch_generation_blocks_path_traversal_target_file(tmp_path):
+    from unittest.mock import AsyncMock
+
+    outside_file = tmp_path.parent / "outside_secret.txt"
+    outside_file.write_text("do-not-touch")
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+
+    nodes = SecurityAgentNodes()
+    nodes.llm.generate_code_patch = AsyncMock(return_value="```text\noverwritten\n```")
+
+    result = await nodes.patch_generation_node({
+        "work_dir": str(repo_dir),
+        "active_vuln": {
+            "vuln_id": "semgrep.traversal",
+            "source": "semgrep",
+            "severity": "HIGH",
+            "target_file": "../outside_secret.txt",
+            "description": "traversal test",
+        },
+    })
+
+    assert result.get("remediated_vulns") == []
+    assert "outside work_dir" in (result.get("error_message") or "")
+    assert outside_file.read_text() == "do-not-touch"
+    nodes.llm.generate_code_patch.assert_not_awaited()
+
+
+def test_scrub_secrets_redacts_tokens():
+    from src.graph.nodes import _scrub_secrets
+    raw = "fatal: repository 'https://x-access-token:ghp_secret1234567890@github.com/org/repo.git/' not found"
+    cleaned = _scrub_secrets(raw, ["ghp_secret1234567890"])
+    assert "ghp_secret1234567890" not in cleaned
+    assert "[REDACTED]" in cleaned
+
+

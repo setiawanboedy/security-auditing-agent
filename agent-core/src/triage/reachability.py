@@ -132,6 +132,34 @@ class ReachabilityAnalyzer:
 
         return references
 
+    @staticmethod
+    def _parse_reachability_response(raw: str) -> Optional[bool]:
+        """Parse JSON reachability response strictly instead of naive substring matching."""
+        if not raw:
+            return None
+
+        import json
+        candidates = [raw.strip()]
+        fenced = re.findall(r"```(?:json)?\s*([\s\S]*?)```", raw, re.IGNORECASE)
+        candidates.extend(c.strip() for c in fenced if c.strip())
+        obj_match = re.search(r"\{[\s\S]*\}", raw)
+        if obj_match:
+            candidates.append(obj_match.group(0).strip())
+
+        for candidate in candidates:
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict) and isinstance(parsed.get("is_reachable"), bool):
+                    return parsed["is_reachable"]
+            except Exception:
+                continue
+
+        # Strict key-value regex fallback when model emits slightly malformed JSON
+        strict_match = re.search(r'"is_reachable"\s*:\s*(true|false)\b', raw, re.IGNORECASE)
+        if strict_match:
+            return strict_match.group(1).lower() == "true"
+        return None
+
     async def evaluate_vulnerability(self, work_dir: str, vuln: VulnerabilityItem) -> bool:
         """Evaluate if the vulnerability is reachable in the codebase."""
         # SAST findings (Semgrep) are already directly within repository source code
@@ -157,9 +185,11 @@ class ReachabilityAnalyzer:
                 snippets = [f"{path} -> {line}" for path, line in refs[:5]]
                 res = await self.llm.check_reachability(vuln.package_name, vuln.description, snippets)
                 raw = res.get("raw", "")
-                is_reachable = "true" in raw.lower()
-                vuln.is_reachable = is_reachable
-                return is_reachable
+                parsed_reachable = self._parse_reachability_response(raw)
+                if parsed_reachable is not None:
+                    vuln.is_reachable = parsed_reachable
+                    return parsed_reachable
+                logger.warning("LLM reachability response was not valid JSON; falling back to static detection.")
             except Exception as e:
                 logger.warning(f"LLM reachability check failed, falling back to static detection: {e}")
 

@@ -103,3 +103,17 @@ def test_create_llm_client_factory():
     # Reset
     settings.llm_provider = "litellm"
 
+
+@pytest.mark.asyncio
+async def test_agy_client_refuses_oversized_file_truncation():
+    client = AgyClient(cli_path="agy")
+    oversized = "a" * 75_001
+    with pytest.raises(ValueError, match="Refusing truncated overwrite"):
+        await client.generate_code_patch(
+            file_path="huge.js",
+            file_content=oversized,
+            vuln_id="CVE-2024-9999",
+            vuln_description="Oversized file",
+        )
+
+

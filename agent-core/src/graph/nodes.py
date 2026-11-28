@@ -1,3 +1,4 @@
+import base64
 import os
 import re
 import difflib
@@ -19,6 +20,82 @@ from ..config import settings
 from .step_logger import StepLogger
 
 logger = logging.getLogger(__name__)
+
+
+def _scrub_secrets(text: str, extra_secrets: Optional[List[Optional[str]]] = None) -> str:
+    """Redact credentials/tokens from subprocess stderr and logs before persisting or displaying."""
+    if not text:
+        return text
+    redacted = text
+    for secret in (extra_secrets or []):
+        if secret and len(secret) >= 6:
+            redacted = redacted.replace(secret, "[REDACTED]")
+    redacted = re.sub(r"x-access-token:[^@\s]+@", "x-access-token:[REDACTED]@", redacted)
+    redacted = re.sub(r"https?://[^:@\s]+:[^@\s]+@", "https://[REDACTED]@", redacted)
+    redacted = re.sub(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{10,}\b", "[REDACTED]", redacted)
+    redacted = re.sub(r"\bgithub_pat_[A-Za-z0-9_]{10,}\b", "[REDACTED]", redacted)
+    return redacted
+
+
+def _build_git_env(token: Optional[str] = None) -> Dict[str, str]:
+    """Pass GitHub credentials via GIT_CONFIG_* env vars so tokens never appear in CLI args or stderr URLs."""
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+        env["GIT_CONFIG_COUNT"] = "1"
+        env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+        env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {basic}"
+    return env
+
+
+def _resolve_safe_target_path(work_dir: str, rel_path: str) -> Optional[Path]:
+    """Ensure a relative finding path resolves strictly within work_dir (blocks path traversal)."""
+    try:
+        base = Path(work_dir).resolve()
+        candidate = (base / rel_path).resolve()
+        if candidate.is_relative_to(base):
+            return candidate
+    except Exception:
+        return None
+    return None
+
+
+async def _exec_git(
+    args: List[str],
+    cwd: Optional[str] = None,
+    token: Optional[str] = None,
+    timeout: Optional[int] = None,
+) -> tuple[int, str, str]:
+    """Execute a git command with bounded timeout and scrubbed output."""
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        cwd=cwd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=_build_git_env(token=token),
+    )
+    effective_timeout = timeout or settings.git_timeout_seconds
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=effective_timeout)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+            await proc.wait()
+        except Exception:
+            pass
+        return 124, "", f"Git command timed out after {effective_timeout}s"
+    except asyncio.CancelledError:
+        try:
+            proc.kill()
+            await proc.wait()
+        except Exception:
+            pass
+        raise
+
+    stdout = _scrub_secrets(stdout_b.decode(errors="replace"), [token])
+    stderr = _scrub_secrets(stderr_b.decode(errors="replace"), [token])
+    return (proc.returncode if proc.returncode is not None else 0), stdout, stderr
 
 
 def _to_dict(state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
@@ -90,68 +167,38 @@ class SecurityAgentNodes:
         # Reset existing git repo and sync latest commits from remote
         if is_git_repo:
             try:
-                proc = await asyncio.create_subprocess_exec(
-                    "git", "checkout", "-f", target_branch,
-                    cwd=work_dir,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE
-                )
-                await proc.communicate()
-                proc = await asyncio.create_subprocess_exec(
-                    "git", "clean", "-fd",
-                    cwd=work_dir,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE
-                )
-                await proc.communicate()
+                await _exec_git(["git", "checkout", "-f", target_branch], cwd=work_dir)
+                await _exec_git(["git", "clean", "-fd"], cwd=work_dir)
 
                 # Fetch and hard reset to latest remote commits (picks up merged PRs)
                 if repo_url.startswith(("http://", "https://", "git@")):
                     token = getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
                     fetch_target = repo_url
                     match = re.search(r"github\.com[/:]([\w\-]+)/([\w\-]+)", repo_url)
-                    if match and token:
+                    if match:
                         c_owner, c_repo = match.group(1), match.group(2).replace(".git", "")
-                        fetch_target = f"https://x-access-token:{token}@github.com/{c_owner}/{c_repo}.git"
+                        fetch_target = f"https://github.com/{c_owner}/{c_repo}.git"
 
-                    proc = await asyncio.create_subprocess_exec(
-                        "git", "fetch", fetch_target, target_branch,
-                        cwd=work_dir,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE
-                    )
-                    await proc.communicate()
-                    proc = await asyncio.create_subprocess_exec(
-                        "git", "reset", "--hard", "FETCH_HEAD",
-                        cwd=work_dir,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE
-                    )
-                    await proc.communicate()
+                    await _exec_git(["git", "fetch", fetch_target, target_branch], cwd=work_dir, token=token)
+                    await _exec_git(["git", "reset", "--hard", "FETCH_HEAD"], cwd=work_dir)
             except Exception as e:
-                logger.warning(f"Failed to reset/sync existing git repo: {e}")
+                logger.warning(f"Failed to reset/sync existing git repo: {_scrub_secrets(str(e))}")
         elif not has_files:
             os.makedirs(work_dir, exist_ok=True)
             if repo_url.startswith(("http://", "https://", "git@")):
                 token = getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
                 clone_target_url = repo_url
                 match = re.search(r"github\.com[/:]([\w\-]+)/([\w\-]+)", repo_url)
-                if match and token:
+                if match:
                     c_owner, c_repo = match.group(1), match.group(2).replace(".git", "")
-                    clone_target_url = f"https://x-access-token:{token}@github.com/{c_owner}/{c_repo}.git"
+                    clone_target_url = f"https://github.com/{c_owner}/{c_repo}.git"
 
                 clone_cmd = ["git", "clone", "--depth", "1", "-b", target_branch, clone_target_url, work_dir]
                 logger.info(f"Cloning repository: git clone --depth 1 -b {target_branch} [TARGET] {work_dir}")
                 if step_logger:
                     step_logger.log("clone_and_scan", f"Cloning repository from GitHub (branch: {target_branch})...")
-                proc = await asyncio.create_subprocess_exec(
-                    *clone_cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE
-                )
-                stdout, stderr = await proc.communicate()
-                if proc.returncode != 0:
-                    err_msg = stderr.decode()
+                rc, _, err_msg = await _exec_git(clone_cmd, token=token)
+                if rc != 0:
                     logger.error(f"Git clone failed: {err_msg}")
                     if step_logger:
                         step_logger.fail_step("clone_and_scan", f"Git clone failed: {err_msg}")
@@ -162,22 +209,32 @@ class SecurityAgentNodes:
                 if step_logger:
                     step_logger.log("clone_and_scan", f"Repository cloned successfully into {work_dir}")
             else:
-                # Handle local repository preset directory
-                clean_repo_name = repo_url.lstrip('./').lstrip('/')
+                # Handle local repository preset directory (strictly bounded within allowed roots)
+                clean_repo_name = repo_url.lstrip("./").lstrip("/")
+                allowed_roots = [
+                    Path("/app").resolve(),
+                    Path(settings.workspace_path).resolve(),
+                    Path.cwd().resolve(),
+                ]
                 local_candidates = [
-                    f"/app/{clean_repo_name}",
-                    f"/app/workspace/{clean_repo_name}",
-                    repo_url,
-                    str(Path.cwd() / clean_repo_name)
+                    Path("/app") / clean_repo_name,
+                    Path(settings.workspace_path) / clean_repo_name,
+                    Path.cwd() / clean_repo_name,
                 ]
                 copied = False
-                for cand in local_candidates:
-                    if os.path.exists(cand) and os.path.isdir(cand) and os.path.abspath(cand) != os.path.abspath(work_dir):
-                        logger.info(f"Copying local repository template from {cand} to {work_dir}")
-                        shutil.copytree(cand, work_dir, dirs_exist_ok=True)
+                for cand_path in local_candidates:
+                    try:
+                        resolved_cand = cand_path.resolve()
+                    except Exception:
+                        continue
+                    if not any(resolved_cand.is_relative_to(root) for root in allowed_roots):
+                        continue
+                    if resolved_cand.exists() and resolved_cand.is_dir() and resolved_cand != Path(work_dir).resolve():
+                        logger.info(f"Copying local repository template from {resolved_cand} to {work_dir}")
+                        shutil.copytree(resolved_cand, work_dir, dirs_exist_ok=True)
                         copied = True
                         if step_logger:
-                            step_logger.log("clone_and_scan", f"Loaded preset template from {cand} to {work_dir}")
+                            step_logger.log("clone_and_scan", f"Loaded preset template from {resolved_cand} to {work_dir}")
                         break
                 if not copied and not os.path.exists(work_dir):
                     logger.error(f"Target repository path not found: {repo_url}")
@@ -324,8 +381,14 @@ class SecurityAgentNodes:
         if len(orig_lines) > 2 and len(rev_lines) == 0:
             return None, f"Synthesized patch resulted in an empty file for {vuln.target_file}. Aborting unsafe mutation."
 
+        if "FILE CONTENT TRUNCATED DUE TO SIZE LIMIT" in revised_content:
+            return None, f"Synthesized patch contained truncation marker for {vuln.target_file}. Aborting unsafe mutation."
+
         if len(orig_lines) > 8 and len(rev_lines) < 3 and "delete" not in vuln.vuln_id.lower():
             return None, f"Synthesized patch discarded almost all lines ({len(rev_lines)} vs {len(orig_lines)}) for {vuln.target_file}. Aborting."
+
+        if len(orig_lines) > 20 and len(rev_lines) < int(len(orig_lines) * 0.4) and "delete" not in vuln.vuln_id.lower():
+            return None, f"Synthesized patch unexpectedly shrank {vuln.target_file} ({len(rev_lines)} vs {len(orig_lines)} lines). Aborting."
 
         return revised_content, None
 
@@ -393,7 +456,13 @@ class SecurityAgentNodes:
 
         for idx, vuln in enumerate(candidates, start=1):
             rel_path = vuln.target_file
-            target_path = Path(work_dir) / rel_path
+            target_path = _resolve_safe_target_path(work_dir, rel_path)
+            if target_path is None:
+                last_error = f"Refused unsafe target_file path outside work_dir: {rel_path}"
+                logger.warning(f"[Node 3] Skipping {vuln.vuln_id}: {last_error}")
+                if step_logger:
+                    step_logger.log("patch_generation", f"[{idx}/{len(candidates)}] Skipped {vuln.vuln_id}: {last_error}", level="WARN")
+                continue
             if not target_path.exists():
                 last_error = f"Target file does not exist: {target_path}"
                 logger.warning(f"[Node 3] Skipping {vuln.vuln_id}: {last_error}")
@@ -412,14 +481,21 @@ class SecurityAgentNodes:
             if step_logger and len(candidates) > 1:
                 step_logger.log("patch_generation", f"[{idx}/{len(candidates)}] Remediating {vuln.vuln_id} in {rel_path}...")
 
-            revised_raw = await self.llm.generate_code_patch(
-                file_path=rel_path,
-                file_content=current_content,
-                vuln_id=vuln.vuln_id,
-                vuln_description=vuln.description,
-                fixed_version=vuln.fixed_version,
-                test_failure_stderr=test_stderr
-            )
+            try:
+                revised_raw = await self.llm.generate_code_patch(
+                    file_path=rel_path,
+                    file_content=current_content,
+                    vuln_id=vuln.vuln_id,
+                    vuln_description=vuln.description,
+                    fixed_version=vuln.fixed_version,
+                    test_failure_stderr=test_stderr
+                )
+            except ValueError as ve:
+                last_error = str(ve)
+                logger.warning(f"[Node 3] Skipping {vuln.vuln_id}: {last_error}")
+                if step_logger:
+                    step_logger.log("patch_generation", f"[{idx}/{len(candidates)}] Skipped {vuln.vuln_id}: {last_error}", level="WARN")
+                continue
 
             revised_content, patch_err = self._extract_and_validate_patch(revised_raw, current_content, vuln)
             if patch_err or revised_content is None:
@@ -505,8 +581,13 @@ class SecurityAgentNodes:
             # Only bypass Stage 1 if Docker itself is unavailable; registry/version errors must trigger reflection
             is_missing_runner = docker_unavailable
         else:
+            missing_binary_patterns = (
+                r"\bcommand not found\b",
+                r"\b(?:sh|bash|ash|dash):\s+[^:\n]+:\s+not found\b",
+                r"executable file not found in \$path",
+            )
             is_missing_runner = (result.exit_code == 127) or docker_unavailable or (
-                not result.passed and any(phrase in combined_output for phrase in ["not found", "command not found"])
+                not result.passed and any(re.search(pat, combined_output) for pat in missing_binary_patterns)
             )
 
         explicit_skip = (
@@ -701,25 +782,18 @@ class SecurityAgentNodes:
 
         logger.info(f"[Node 7] Delivery: Creating PR for branch {branch_name} on {repo_name} ({len(remediated_list)} issue(s))")
 
-        # Helper to execute git command safely and synchronously
-        async def run_git_cmd(args: List[str], error_prefix: str) -> bool:
+        # Helper to execute git command safely with timeout & token scrubbing
+        async def run_git_cmd(args: List[str], error_prefix: str, auth_token: Optional[str] = None) -> bool:
             try:
                 if not os.path.isdir(work_dir):
                     os.makedirs(work_dir, exist_ok=True)
-                proc = await asyncio.create_subprocess_exec(
-                    *args,
-                    cwd=work_dir,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE
-                )
-                stdout, stderr = await proc.communicate()
-                if proc.returncode != 0:
-                    err = stderr.decode().strip()
-                    logger.warning(f"{error_prefix}: {err}")
+                rc, _, err = await _exec_git(args, cwd=work_dir, token=auth_token)
+                if rc != 0:
+                    logger.warning(f"{error_prefix}: {err.strip()}")
                     return False
                 return True
             except Exception as e:
-                logger.warning(f"{error_prefix} exception: {e}")
+                logger.warning(f"{error_prefix} exception: {_scrub_secrets(str(e), [auth_token])}")
                 return False
 
         # Ensure directory exists and initialized as git repository
@@ -759,12 +833,16 @@ class SecurityAgentNodes:
 
         token = getattr(settings, "github_token", None) or os.environ.get("GITHUB_TOKEN")
 
-        # Push branch to GitHub remote
+        # Push branch to GitHub remote (auth header via env, never embedded in URL)
         if repo_url.startswith(("http://", "https://", "git@")) and token:
-            auth_push_url = f"https://x-access-token:{token}@github.com/{owner}/{repo_name}.git"
+            push_url = f"https://github.com/{owner}/{repo_name}.git"
             if step_logger:
                 step_logger.log("pr_delivery", f"Pushing branch '{branch_name}' to GitHub remote...")
-            push_ok = await run_git_cmd(["git", "push", "-u", auth_push_url, branch_name, "--force"], "Git push")
+            push_ok = await run_git_cmd(
+                ["git", "push", "-u", push_url, branch_name, "--force"],
+                "Git push",
+                auth_token=token,
+            )
             if push_ok:
                 if step_logger:
                     step_logger.log("pr_delivery", f"Branch '{branch_name}' successfully pushed to GitHub remote.")

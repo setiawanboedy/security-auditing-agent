@@ -75,10 +75,10 @@ class AgyClient:
 
         logger.info(f"Dispatching query via AGY CLI: {self.cli_path} (model: {self.model}, effort: low)")
 
-        # Ensure D-Bus and gnome-keyring are active if running on Linux
+        # Ensure D-Bus and gnome-keyring are active if running on Linux without blocking the event loop
         try:
             from ..api.dashboard import ensure_dbus_and_keyring
-            ensure_dbus_and_keyring()
+            await asyncio.to_thread(ensure_dbus_and_keyring)
         except Exception:
             pass
 
@@ -180,11 +180,13 @@ class AgyClient:
                 "Please analyze this test error and revise your fix so all tests pass.\n"
             )
 
-        # Cap file content to avoid passing oversized files in CLI prompts
+        # Refuse full-file patch synthesis on oversized files instead of silently truncating & corrupting disk content
         MAX_SAFE_FILE_CHARS = 75_000
         if len(file_content) > MAX_SAFE_FILE_CHARS:
-            logger.warning(f"File {file_path} length ({len(file_content)}) exceeds safe CLI limits. Truncating context.")
-            file_content = file_content[:MAX_SAFE_FILE_CHARS] + "\n\n/* ... [FILE CONTENT TRUNCATED DUE TO SIZE LIMIT] ... */"
+            raise ValueError(
+                f"File '{file_path}' ({len(file_content)} chars) exceeds safe full-file patch limit "
+                f"({MAX_SAFE_FILE_CHARS} chars). Refusing truncated overwrite."
+            )
 
         user_prompt += f"\nCurrent File Content:\n```\n{file_content}\n```\n"
 

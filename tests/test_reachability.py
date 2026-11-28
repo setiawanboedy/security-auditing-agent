@@ -79,3 +79,31 @@ def test_reachability_detects_php_namespace_use():
         assert "Illuminate" in refs[0][1]
 
 
+@pytest.mark.asyncio
+async def test_reachability_llm_json_parsing_avoids_true_substring_false_positive():
+    from unittest.mock import AsyncMock
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with open(os.path.join(tmpdir, "app.js"), "w") as f:
+            f.write("import { nanoid } from 'nanoid';\n")
+
+        mock_llm = AsyncMock()
+        mock_llm.check_reachability.return_value = {
+            "raw": '{"is_reachable": false, "confidence": 0.9, "reason": "It is not true that vulnerable function is called"}'
+        }
+        analyzer = ReachabilityAnalyzer(llm_client=mock_llm)
+        vuln = VulnerabilityItem(
+            vuln_id="CVE-2024-21538",
+            source=ScannerSource.TRIVY.value,
+            severity=SeverityLevel.HIGH.value,
+            target_file="package.json",
+            package_name="nanoid",
+            description="Test",
+        )
+
+        is_reachable = await analyzer.evaluate_vulnerability(tmpdir, vuln)
+        assert is_reachable is False
+        assert vuln.is_reachable is False
+
+
+

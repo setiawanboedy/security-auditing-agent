@@ -33,7 +33,11 @@ class Settings(BaseSettings):
     sandbox_allow_build_fallback: bool = Field(default=True)
     max_repair_retries: int = Field(default=3)
     max_bundled_vulns: int = Field(default=10)
+    scanner_timeout_seconds: int = Field(default=300)
+    git_timeout_seconds: int = Field(default=120)
     dashboard_auth_token: Optional[str] = None
+    n8n_callback_secret: Optional[str] = None
+    telegram_webhook_secret: Optional[str] = None
     enable_web_terminal: bool = Field(default=True)
 
 

@@ -154,3 +154,87 @@ def test_delete_run_and_clear_runs():
     assert "test-run-failed" not in RUNS_STORE
     assert "test-run-active" in RUNS_STORE
 
+
+def test_remediate_callback_requires_secret_when_configured():
+    run_id = "test-run-cb-auth"
+    RUNS_STORE[run_id] = {
+        "run_id": run_id,
+        "repo_name": "sample-app",
+        "status": "AWAITING_APPROVAL",
+        "state": {}
+    }
+    payload = {"run_id": run_id, "vuln_id": "CVE-2024-1", "approved": False}
+
+    with patch("src.api.auth.settings.n8n_callback_secret", "cb-secret-xyz"):
+        assert client.post("/remediate/callback", json=payload).status_code == 401
+        assert client.post(
+            "/remediate/callback",
+            json=payload,
+            headers={"X-Callback-Secret": "wrong"},
+        ).status_code == 401
+        ok = client.post(
+            "/remediate/callback",
+            json=payload,
+            headers={"X-Callback-Secret": "cb-secret-xyz"},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["status"] == "rejected"
+
+
+def test_telegram_webhook_validates_secret_token_header():
+    payload = {"message": {"text": "/status", "chat": {"id": 12345}}}
+    with patch("src.api.auth.settings.dashboard_auth_token", "dash-secret"), \
+         patch("src.api.auth.settings.telegram_webhook_secret", "tg-hook-secret"), \
+         patch("src.api.main.telegram_service.process_message", new_callable=AsyncMock):
+        # Missing/invalid Telegram secret header must be rejected
+        assert client.post("/api/telegram/webhook", json=payload).status_code == 401
+        assert client.post(
+            "/api/telegram/webhook",
+            json=payload,
+            headers={"X-Telegram-Bot-Api-Secret-Token": "wrong"},
+        ).status_code == 401
+        # Valid Telegram secret header succeeds without needing dashboard token
+        ok = client.post(
+            "/api/telegram/webhook",
+            json=payload,
+            headers={"X-Telegram-Bot-Api-Secret-Token": "tg-hook-secret"},
+        )
+        assert ok.status_code == 200
+        assert ok.json() == {"ok": True}
+
+
+def test_dispatch_rejects_work_dir_path_traversal_and_isolates_per_run():
+    with patch("src.api.main.execute_agent_pipeline", new_callable=AsyncMock), \
+         patch("src.api.main.persist_run", new_callable=AsyncMock):
+        bad = client.post(
+            "/scan/dispatch",
+            json={
+                "repo_url": "https://github.com/example-org/sample-app.git",
+                "work_dir": "/etc/passwd",
+            },
+        )
+        assert bad.status_code == 400
+
+        r1 = client.post("/scan/dispatch", json={"repo_url": "https://github.com/org/same.git"}).json()
+        r2 = client.post("/scan/dispatch", json={"repo_url": "https://github.com/org/same.git"}).json()
+        wd1 = RUNS_STORE[r1["run_id"]]["state"]["work_dir"]
+        wd2 = RUNS_STORE[r2["run_id"]]["state"]["work_dir"]
+        assert r1["run_id"] in wd1
+        assert wd1 != wd2
+
+
+def test_stop_preserves_pr_merged_and_pr_closed_terminal_states():
+    RUNS_STORE["run-merged-1"] = {"run_id": "run-merged-1", "repo_name": "app", "status": "PR_MERGED"}
+    RUNS_STORE["run-closed-1"] = {"run_id": "run-closed-1", "repo_name": "app", "status": "PR_CLOSED"}
+
+    res_m = client.post("/scan/stop/run-merged-1")
+    assert res_m.status_code == 200
+    assert res_m.json()["status"] == "PR_MERGED"
+    assert RUNS_STORE["run-merged-1"]["status"] == "PR_MERGED"
+
+    res_c = client.post("/api/scan/run-closed-1/stop")
+    assert res_c.status_code == 200
+    assert res_c.json()["status"] == "PR_CLOSED"
+    assert RUNS_STORE["run-closed-1"]["status"] == "PR_CLOSED"
+
+

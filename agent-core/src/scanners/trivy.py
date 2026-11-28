@@ -5,6 +5,7 @@ import shutil
 from typing import List, Union, Dict, Any
 
 from .base import BaseScanner
+from ..config import settings
 from ..schemas.state import VulnerabilityItem, SeverityLevel, ScannerSource
 
 logger = logging.getLogger(__name__)
@@ -15,8 +16,9 @@ class TrivyScanner(BaseScanner):
 
     ALLOWED_SEVERITIES = {SeverityLevel.CRITICAL.value, SeverityLevel.HIGH.value}
 
-    def __init__(self, cli_path: str = "trivy"):
+    def __init__(self, cli_path: str = "trivy", timeout_seconds: int | None = None):
         self.cli_path = cli_path
+        self.timeout_seconds = timeout_seconds or settings.scanner_timeout_seconds
 
     def parse_report(self, raw_report: Union[str, Dict[str, Any]]) -> List[VulnerabilityItem]:
         """Parse Trivy JSON scan output and extract HIGH and CRITICAL vulnerabilities."""
@@ -91,7 +93,17 @@ class TrivyScanner(BaseScanner):
             stderr=asyncio.subprocess.PIPE
         )
         try:
-            stdout, stderr = await process.communicate()
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(),
+                timeout=self.timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            try:
+                process.kill()
+                await process.wait()
+            except Exception:
+                pass
+            raise RuntimeError(f"Trivy scan timed out after {self.timeout_seconds}s")
         except asyncio.CancelledError:
             try:
                 process.kill()

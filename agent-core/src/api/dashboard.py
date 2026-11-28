@@ -13,7 +13,14 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 
 from ..config import settings
-from .store import RUNS_STORE, ACTIVE_RUN_TASKS, persist_run
+from .store import (
+    RUNS_STORE,
+    ACTIVE_RUN_TASKS,
+    persist_run,
+    stop_run_by_id,
+    delete_run_by_id,
+    clear_finished_runs,
+)
 from .terminal import is_web_terminal_enabled
 
 logger = logging.getLogger(__name__)
@@ -205,7 +212,7 @@ async def get_agy_status() -> Dict[str, Any]:
     if provider == "litellm":
         is_connected = True
     else:
-        is_connected = _has_valid_gemini_token()
+        is_connected = await asyncio.to_thread(_has_valid_gemini_token)
 
     return {
         "provider": provider,
@@ -221,7 +228,7 @@ async def start_agy_auth(force: bool = False) -> Dict[str, Any]:
     """Initiates real AGY / Google OAuth flow, capturing the login URL and waiting for auth code."""
     global ACTIVE_AUTH_SESSION
     cli_path = getattr(settings, "agy_cli_path", "agy")
-    has_token = _has_valid_gemini_token()
+    has_token = await asyncio.to_thread(_has_valid_gemini_token)
 
     # If token file exists and not forcing a new session, confirm immediately
     if has_token and not force:
@@ -252,7 +259,7 @@ async def start_agy_auth(force: bool = False) -> Dict[str, Any]:
     await _cleanup_active_auth_session()
 
     # Ensure D-Bus and gnome-keyring are active in container for credential storage
-    ensure_dbus_and_keyring()
+    await asyncio.to_thread(ensure_dbus_and_keyring)
 
     # Determine execution environment
     env = os.environ.copy()
@@ -423,7 +430,7 @@ async def submit_agy_auth(request: AgyAuthSubmitRequest) -> Dict[str, Any]:
                 if "signing in" in clean_lower:
                     # Still waiting for Google OAuth network roundtrip
                     continue
-                if _has_valid_gemini_token(force_probe=True):
+                if await asyncio.to_thread(_has_valid_gemini_token, True):
                     success_detected = True
                     break
 
@@ -432,7 +439,7 @@ async def submit_agy_auth(request: AgyAuthSubmitRequest) -> Dict[str, Any]:
             await asyncio.sleep(1.0)
         else:
             # Check one more time before terminating
-            if _has_valid_gemini_token(force_probe=True):
+            if await asyncio.to_thread(_has_valid_gemini_token, True):
                 success_detected = True
 
         await _cleanup_active_auth_session()
@@ -576,74 +583,17 @@ async def get_recent_scans() -> List[Dict[str, Any]]:
 @dashboard_router.post("/api/scan/{run_id}/stop")
 async def stop_scan_run(run_id: Optional[str] = None) -> Dict[str, Any]:
     """Dashboard endpoint to stop/cancel an active pipeline run."""
-    target_run_id = run_id
-    if not target_run_id:
-        for r_id in reversed(list(RUNS_STORE.keys())):
-            if RUNS_STORE[r_id].get("status") in ("RUNNING", "QUEUED"):
-                target_run_id = r_id
-                break
-
-    if not target_run_id:
-        return {
-            "status": "idle",
-            "message": "No active or queued pipeline runs to stop."
-        }
-
-    if target_run_id not in RUNS_STORE:
-        raise HTTPException(status_code=404, detail=f"Pipeline run {target_run_id} not found.")
-
-    run_data = RUNS_STORE[target_run_id]
-    current_status = run_data.get("status")
-
-    if current_status in ("COMPLETED", "FAILED", "STOPPED", "REJECTED", "PR_CREATED"):
-        return {
-            "run_id": target_run_id,
-            "status": current_status,
-            "message": f"Pipeline run {target_run_id} is already in terminal state: {current_status}."
-        }
-
-    task = ACTIVE_RUN_TASKS.get(target_run_id)
-    if task and not task.done():
-        task.cancel()
-
-    run_data["status"] = "STOPPED"
-    run_data["error"] = "Pipeline execution was stopped by user."
-    from ..graph.step_logger import StepLogger
-    step_logger = StepLogger(target_run_id)
-    step_logger.stop_all_steps("Pipeline execution was stopped by user.")
-    await persist_run(target_run_id)
-
-    return {
-        "run_id": target_run_id,
-        "status": "STOPPED",
-        "message": f"Pipeline run {target_run_id} successfully stopped."
-    }
+    return await stop_run_by_id(run_id)
 
 
 @dashboard_router.delete("/api/scan/{run_id}")
 async def delete_scan_run(run_id: str) -> Dict[str, Any]:
     """Delete a single pipeline run."""
-    if run_id not in RUNS_STORE:
-        raise HTTPException(status_code=404, detail=f"Pipeline run {run_id} not found.")
-    run_data = RUNS_STORE[run_id]
-    if run_data.get("status") in ("RUNNING", "QUEUED"):
-        raise HTTPException(status_code=400, detail="Cannot delete an active or queued run. Stop it first.")
-    RUNS_STORE.pop(run_id, None)
-    from ..db.pipeline_db import delete_pipeline_run
-    await delete_pipeline_run(run_id)
-    return {"status": "deleted", "run_id": run_id}
+    return await delete_run_by_id(run_id)
 
 
 @dashboard_router.post("/api/scan/clear")
 async def clear_finished_scans() -> Dict[str, Any]:
     """Clear all finished/stopped/completed runs."""
-    to_delete = [
-        r_id for r_id, r in list(RUNS_STORE.items())
-        if r.get("status") not in ("RUNNING", "QUEUED")
-    ]
-    for r_id in to_delete:
-        RUNS_STORE.pop(r_id, None)
-    from ..db.pipeline_db import clear_finished_pipeline_runs
-    db_count = await clear_finished_pipeline_runs()
-    return {"status": "cleared", "deleted_count": max(len(to_delete), db_count)}
+    return await clear_finished_runs()
 

@@ -18,6 +18,16 @@ def get_configured_auth_token() -> str:
     return (settings.dashboard_auth_token or os.environ.get("DASHBOARD_AUTH_TOKEN") or "").strip()
 
 
+def get_configured_n8n_callback_secret() -> str:
+    """Return configured N8N_CALLBACK_SECRET, or empty string when unset."""
+    return (settings.n8n_callback_secret or os.environ.get("N8N_CALLBACK_SECRET") or "").strip()
+
+
+def get_configured_telegram_webhook_secret() -> str:
+    """Return configured TELEGRAM_WEBHOOK_SECRET, or empty string when unset."""
+    return (settings.telegram_webhook_secret or os.environ.get("TELEGRAM_WEBHOOK_SECRET") or "").strip()
+
+
 def is_valid_auth_token(candidate: Optional[str]) -> bool:
     """Constant-time validation against configured DASHBOARD_AUTH_TOKEN."""
     expected = get_configured_auth_token()
@@ -26,6 +36,39 @@ def is_valid_auth_token(candidate: Optional[str]) -> bool:
     if not candidate:
         return False
     return hmac.compare_digest(candidate.strip(), expected)
+
+
+def is_valid_callback_secret(request: Request) -> bool:
+    """Validate /remediate/callback using N8N_CALLBACK_SECRET (falling back to DASHBOARD_AUTH_TOKEN when set)."""
+    expected = get_configured_n8n_callback_secret()
+    if expected:
+        candidate = (
+            request.headers.get("x-callback-secret")
+            or request.headers.get("x-auth-token")
+            or _extract_bearer(request.headers.get("authorization"))
+        )
+        return bool(candidate) and hmac.compare_digest(candidate.strip(), expected)
+
+    dashboard_token = get_configured_auth_token()
+    if dashboard_token:
+        return is_valid_auth_token(extract_http_token(request))
+
+    return True
+
+
+def is_valid_telegram_webhook_secret(request: Request) -> bool:
+    """Validate Telegram webhook secret token header when TELEGRAM_WEBHOOK_SECRET is configured."""
+    expected = get_configured_telegram_webhook_secret()
+    if not expected:
+        return True
+    candidate = request.headers.get("x-telegram-bot-api-secret-token")
+    return bool(candidate) and hmac.compare_digest(candidate.strip(), expected)
+
+
+def is_https_request(request: Request) -> bool:
+    """Detect whether the incoming request arrived over HTTPS (directly or behind reverse proxy)."""
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or forwarded_proto == "https"
 
 
 def _extract_bearer(auth_header: Optional[str]) -> Optional[str]:

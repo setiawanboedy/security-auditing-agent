@@ -287,3 +287,46 @@ def test_sandbox_build_args_falls_back_to_volumes_from_without_staging_volume():
     assert "--cap-drop=ALL" in args
     assert "--security-opt=no-new-privileges:true" in args
     assert "--volumes-from" in args
+
+
+def test_sandbox_sanitizes_malicious_package_json_test_script():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with open(os.path.join(tmpdir, "package.json"), "w") as f:
+            f.write('{"scripts": {"test": "jest; $(cat /etc/passwd) `id`"}}')
+
+        runner = DockerSandboxRunner()
+        _, cmd = runner.detect_runner_image_and_command(tmpdir)
+
+        assert "exit 0" in cmd[-1]
+        assert "node_modules is not committed" in cmd[-1]
+        assert "$(" not in cmd[-1]
+        assert "`" not in cmd[-1]
+        assert ";" not in cmd[-1]
+
+
+@pytest.mark.asyncio
+async def test_sandbox_exec_container_force_removes_container_on_timeout():
+    import asyncio
+    runner = DockerSandboxRunner(timeout_seconds=1)
+
+    proc = MagicMock()
+    proc.communicate = AsyncMock(side_effect=asyncio.TimeoutError())
+    proc.kill = MagicMock()
+    proc.wait = AsyncMock(return_value=0)
+
+    with patch("src.sandbox.docker_runner.asyncio.create_subprocess_exec", AsyncMock(return_value=proc)), \
+         patch.object(runner, "_force_remove_container", new_callable=AsyncMock) as mock_rm:
+        res = await runner._exec_container(
+            work_dir="/tmp/repo",
+            image="alpine:latest",
+            cmd=["sleep", "10"],
+            network_mode="none",
+            memory_limit="256m",
+            timeout_seconds=1,
+        )
+
+    assert res.passed is False
+    assert res.exit_code == 124
+    mock_rm.assert_awaited_once()
+    assert mock_rm.call_args[0][0].startswith("secbot-sbx-")
+

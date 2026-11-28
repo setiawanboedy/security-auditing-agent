@@ -29,8 +29,9 @@ RUN install -m 0755 -d /etc/apt/keyrings \
     docker-ce-cli \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Trivy CLI
-RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+# Install Trivy CLI (pinned release version for reproducible builds)
+ARG TRIVY_VERSION=0.58.1
+RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin "v${TRIVY_VERSION}"
 
 # Install Antigravity CLI (agy)
 RUN curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin

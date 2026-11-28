@@ -36,4 +36,5 @@ jobs:
 
       - name: Validate Docker Compose Configuration
         run: |
-          docker compose config
+          docker compose config --quiet
+          docker compose -f docker-compose.prod.yml config --quiet

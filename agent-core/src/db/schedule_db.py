@@ -101,8 +101,20 @@ async def get_active_scheduled_repositories() -> List[Dict[str, Any]]:
 async def save_scheduled_repositories(repos: List[Dict[str, Any]]) -> bool:
     """Upsert list of repositories and their active scheduled states."""
     pool = await get_db_pool()
-    if not pool or not repos:
+    if not pool:
         return False
+
+    if not repos:
+        try:
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    "UPDATE scheduled_repositories SET is_active = FALSE, updated_at = NOW();"
+                )
+            logger.info("Deactivated all scheduled repositories in PostgreSQL.")
+            return True
+        except Exception as e:
+            logger.warning(f"Failed to deactivate scheduled repositories in DB: {e}")
+            return False
 
     upsert_query = """
     INSERT INTO scheduled_repositories (repo_name, repo_url, default_branch, is_active, updated_at)

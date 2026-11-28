@@ -74,7 +74,9 @@ Setelah patch lolos verifikasi di sandbox terisolasi, PR siap ditinjau langsung 
 
 ```text
 .
-├── .github/workflows/ci.yml        # CI: Ruff static checks, unified Pytest, Compose config
+├── .github/workflows/
+│   ├── ci.yml                      # CI: Ruff static checks, unified Pytest, Compose config
+│   └── docker-build.yml            # Build & push image security-auditing-agent-core ke GHCR
 ├── agent-core/
 │   ├── Dockerfile                  # Python 3.11 + Git + Docker CLI + Trivy + Semgrep
 │   ├── requirements.txt            # Dependensi FastAPI, LangGraph, asyncpg, httpx, dll.
@@ -97,8 +99,10 @@ Setelah patch lolos verifikasi di sandbox terisolasi, PR siap ditinjau langsung 
 ├── n8n/workflows/                  # Workflow n8n siap impor (Cron & HITL webhook)
 ├── scripts/                        # Utilitas lokal & live integration checks
 ├── tests/                          # Unified Pytest unit test suite
-├── deploy.sh                       # Script deploy & maintenance produksi satu file
-├── docker-compose.yml              # Traefik, n8n, Agent Core, LiteLLM, Ollama, Postgres, Redis
+├── deploy-prod.sh                  # Script deploy & update produksi (pull GHCR + Cloudflare Tunnel)
+├── deploy.sh                       # Script deploy & maintenance (mendukung mode Traefik & --prod)
+├── docker-compose.prod.yml         # Stack produksi tanpa Traefik (GHCR image + network universal)
+├── docker-compose.yml              # Stack lokal/Traefik (build dari source)
 └── litellm-config.yaml             # Routing triage-model, patch-model, budget & Ollama fallback
 ```
 
@@ -122,12 +126,24 @@ Akses layanan utama:
 - **n8n Orchestrator**: `http://localhost:5678`
 - **LiteLLM Proxy**: `http://localhost:4000`
 
-### 3. Deploy ke VPS Produksi (Ubuntu/Debian)
+### 3. Deploy ke VPS Produksi (GHCR + Cloudflare Tunnel — Disarankan)
+Image `security-agent-core` dibuild otomatis oleh GitHub Actions (`.github/workflows/docker-build.yml`) saat push ke branch `master`/`main` (atau trigger manual `workflow_dispatch`) dan dipublish ke `ghcr.io/setiawanboedy/security-auditing-agent-core:latest`.
+
+1. Pastikan package `security-auditing-agent-core` di GitHub Packages bersifat **Public**, atau isi `GHCR_USERNAME` & `GHCR_TOKEN` (`read:packages`) di `.env` VPS.
+2. Siapkan `.env` (atau biarkan `./deploy-prod.sh` membuatnya otomatis dari `.env.example` dengan secret ter-generate), lalu isi `CLOUDFLARE_TUNNEL_TOKEN` (jika container `cloudflared-tunnel` belum berjalan di VPS), `AGENT_CORE_HOST`, serta kredensial GitHub/Telegram/LLM.
+3. Jalankan deployment otomatis (membuat network `universal`, menyalakan `cloudflared-tunnel`, pull image GHCR via `docker-compose.prod.yml`, dan verifikasi health):
+```bash
+chmod +x deploy-prod.sh
+./deploy-prod.sh
+```
+Di dashboard Cloudflare Zero Trust Tunnel, arahkan hostname publik Anda ke service `http://security-agent-core:8000` (sementara `n8n` tetap internal/localhost pada `127.0.0.1:5678`).
+
+Alternatif jika ingin deploy dengan **Traefik (port 80/443 + Let's Encrypt TLS)** dan build lokal dari source via `docker-compose.yml`:
 ```bash
 chmod +x deploy.sh
 ./deploy.sh deploy --domain secbot.example.com --email admin@example.com
 ```
-Perintah manajemen lain: `./deploy.sh update`, `./deploy.sh status`, `./deploy.sh logs [service]`, `./deploy.sh backup`.
+Perintah manajemen lain: `./deploy.sh update [--prod]`, `./deploy.sh status [--prod]`, `./deploy.sh logs [service]`, `./deploy.sh backup [--prod]`.
 
 ### 4. Menjalankan Linter & Unit Test Suite
 ```bash

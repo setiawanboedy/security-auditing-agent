@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import List, Union, Dict, Any, Optional
 
 from .base import BaseScanner
+from ..config import settings
 from ..schemas.state import VulnerabilityItem, SeverityLevel, ScannerSource
 
 logger = logging.getLogger(__name__)
@@ -24,8 +25,14 @@ class SemgrepScanner(BaseScanner):
 
     ALLOWED_SEVERITIES = {SeverityLevel.CRITICAL.value, SeverityLevel.HIGH.value}
 
-    def __init__(self, cli_path: str = "semgrep", custom_rules_path: Optional[str] = None):
+    def __init__(
+        self,
+        cli_path: str = "semgrep",
+        custom_rules_path: Optional[str] = None,
+        timeout_seconds: Optional[int] = None,
+    ):
         self.cli_path = cli_path
+        self.timeout_seconds = timeout_seconds or settings.scanner_timeout_seconds
         # Auto-detect default custom rules directory if not explicitly provided
         if not custom_rules_path:
             default_rule = Path(__file__).resolve().parent.parent.parent / "semgrep-rules" / "custom-security-rules.yaml"
@@ -129,7 +136,17 @@ class SemgrepScanner(BaseScanner):
             stderr=asyncio.subprocess.PIPE
         )
         try:
-            stdout, stderr = await process.communicate()
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(),
+                timeout=self.timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            try:
+                process.kill()
+                await process.wait()
+            except Exception:
+                pass
+            raise RuntimeError(f"Semgrep scan timed out after {self.timeout_seconds}s")
         except asyncio.CancelledError:
             try:
                 process.kill()

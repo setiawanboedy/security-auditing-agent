@@ -86,7 +86,7 @@ async def websocket_terminal_endpoint(websocket: WebSocket):
         os.close(slave_fd)
 
         async def read_from_pty():
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             while True:
                 try:
                     data = await loop.run_in_executor(None, os.read, master_fd, 1024)
@@ -97,10 +97,11 @@ async def websocket_terminal_endpoint(websocket: WebSocket):
                     break
 
         async def write_to_pty():
+            loop = asyncio.get_running_loop()
             while True:
                 try:
                     msg = await websocket.receive_text()
-                    os.write(master_fd, msg.encode("utf-8"))
+                    await loop.run_in_executor(None, os.write, master_fd, msg.encode("utf-8"))
                 except WebSocketDisconnect:
                     break
                 except Exception:
@@ -109,18 +110,30 @@ async def websocket_terminal_endpoint(websocket: WebSocket):
         pty_read_task = asyncio.create_task(read_from_pty())
         pty_write_task = asyncio.create_task(write_to_pty())
 
-        done, pending = await asyncio.wait(
-            [pty_read_task, pty_write_task],
-            return_when=asyncio.FIRST_COMPLETED
-        )
-        for task in pending:
-            task.cancel()
-
         try:
-            os.close(master_fd)
-            proc.terminate()
-        except Exception:
-            pass
+            _, pending = await asyncio.wait(
+                [pty_read_task, pty_write_task],
+                return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+        finally:
+            try:
+                os.close(master_fd)
+            except Exception:
+                pass
+            if proc.returncode is None:
+                try:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except asyncio.TimeoutError:
+                    try:
+                        proc.kill()
+                        await proc.wait()
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
 
     else:
         # Windows development fallback: spawn cmd / powershell
@@ -156,13 +169,23 @@ async def websocket_terminal_endpoint(websocket: WebSocket):
         stdout_task = asyncio.create_task(read_stdout())
         stdin_task = asyncio.create_task(write_stdin())
 
-        done, pending = await asyncio.wait(
-            [stdout_task, stdin_task],
-            return_when=asyncio.FIRST_COMPLETED
-        )
-        for task in pending:
-            task.cancel()
         try:
-            proc.terminate()
-        except Exception:
-            pass
+            _, pending = await asyncio.wait(
+                [stdout_task, stdin_task],
+                return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except asyncio.TimeoutError:
+                    try:
+                        proc.kill()
+                        await proc.wait()
+                    except Exception:
+                        pass
+                except Exception:
+                    pass

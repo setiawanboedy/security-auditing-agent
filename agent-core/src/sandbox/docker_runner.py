@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -134,13 +135,14 @@ class DockerSandboxRunner:
                             verify_command=["npm", "test"],
                             verification_mode="test",
                         )
+                    safe_test_script = re.sub(r"[^a-zA-Z0-9 _./:@+-]", "", test_script)[:80]
                     return SandboxExecutionPlan(
                         ecosystem="node",
                         verify_image="node:20-alpine",
                         verify_command=[
                             "sh",
                             "-c",
-                            f"echo '[INFO] Node.js project detected with \"{test_script}\", but node_modules is not committed in git clone. Skipping offline sandbox execution gracefully.' && exit 0",
+                            f"echo '[INFO] Node.js project detected with \"{safe_test_script}\", but node_modules is not committed in git clone. Skipping offline sandbox execution gracefully.' && exit 0",
                         ],
                         verification_mode="skipped",
                         needs_staging=False,
@@ -182,7 +184,7 @@ class DockerSandboxRunner:
                     install_command=[
                         "sh",
                         "-c",
-                        f"python -m venv .sandbox_venv && .sandbox_venv/bin/pip install --no-cache-dir --quiet {install_target}",
+                        f"python -m venv .sandbox_venv && .sandbox_venv/bin/pip install --no-cache-dir --prefer-binary --quiet {install_target}",
                     ],
                     verify_image="python:3.11-slim",
                     verify_command=[".sandbox_venv/bin/pytest"],
@@ -355,6 +357,8 @@ class DockerSandboxRunner:
         network_mode: str = "none",
         memory_limit: Optional[str] = None,
         env_vars: Optional[Dict[str, str]] = None,
+        container_name_override: Optional[str] = None,
+        mount_workspace: bool = True,
     ) -> List[str]:
         container_name = os.environ.get("CONTAINER_NAME", "security-agent-core")
         mem = memory_limit or self.memory_limit
@@ -363,6 +367,10 @@ class DockerSandboxRunner:
             "docker",
             "run",
             "--rm",
+        ]
+        if container_name_override:
+            args.extend(["--name", container_name_override])
+        args.extend([
             "--network",
             network_mode,
             "--memory",
@@ -373,24 +381,38 @@ class DockerSandboxRunner:
             "--security-opt=no-new-privileges:true",
             "--tmpfs",
             "/tmp",
-        ]
+        ])
 
         if env_vars:
             for k, v in env_vars.items():
                 args.extend(["-e", f"{k}={v}"])
 
-        if self._is_running_in_container():
-            staging_mount = self._uses_dedicated_staging_volume(work_dir)
-            if staging_mount:
-                args.extend(["-v", f"{self.staging_volume}:{staging_mount}:rw", "-w", work_dir])
+        if mount_workspace:
+            if self._is_running_in_container():
+                staging_mount = self._uses_dedicated_staging_volume(work_dir)
+                if staging_mount:
+                    args.extend(["-v", f"{self.staging_volume}:{staging_mount}:rw", "-w", work_dir])
+                else:
+                    args.extend(["--volumes-from", container_name, "-w", work_dir])
             else:
-                args.extend(["--volumes-from", container_name, "-w", work_dir])
-        else:
-            args.extend(["-v", f"{work_dir}:/app:rw", "-w", "/app"])
+                args.extend(["-v", f"{work_dir}:/app:rw", "-w", "/app"])
 
         args.append(image)
         args.extend(cmd)
         return args
+
+    @staticmethod
+    async def _force_remove_container(container_name: str) -> None:
+        """Force-remove a sibling sandbox container on timeout or cancellation so it never lingers."""
+        try:
+            rm_proc = await asyncio.create_subprocess_exec(
+                "docker", "rm", "-f", container_name,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(rm_proc.wait(), timeout=10.0)
+        except Exception:
+            pass
 
     async def _exec_container(
         self,
@@ -402,7 +424,9 @@ class DockerSandboxRunner:
         timeout_seconds: int,
         env_vars: Optional[Dict[str, str]] = None,
         verification_mode: str = "test",
+        mount_workspace: bool = True,
     ) -> TestRunResult:
+        sbx_container_name = f"secbot-sbx-{uuid.uuid4().hex[:12]}"
         docker_args = self._build_docker_args(
             work_dir=work_dir,
             image=image,
@@ -410,6 +434,8 @@ class DockerSandboxRunner:
             network_mode=network_mode,
             memory_limit=memory_limit,
             env_vars=env_vars,
+            container_name_override=sbx_container_name,
+            mount_workspace=mount_workspace,
         )
         logger.info(f"Running sandbox container ({network_mode}): {' '.join(docker_args)}")
 
@@ -441,6 +467,7 @@ class DockerSandboxRunner:
                     await process.wait()
                 except Exception:
                     pass
+            await self._force_remove_container(sbx_container_name)
             raise
         except asyncio.TimeoutError:
             if process is not None:
@@ -449,6 +476,7 @@ class DockerSandboxRunner:
                     await process.wait()
                 except Exception:
                     pass
+            await self._force_remove_container(sbx_container_name)
             logger.error(f"Sandbox execution timed out after {timeout_seconds}s")
             return TestRunResult(
                 passed=False,
@@ -478,16 +506,24 @@ class DockerSandboxRunner:
 
         if custom_image or custom_command:
             image, cmd = self.detect_runner_image_and_command(repo_dir)
-            return await self._exec_container(
-                work_dir=abs_repo_dir,
-                image=custom_image or image,
-                cmd=custom_command or cmd,
-                network_mode="none",
-                memory_limit=self.memory_limit,
-                timeout_seconds=self.timeout_seconds,
-                env_vars={"CI": "true"},
-                verification_mode="custom",
-            )
+            staging_dir: Optional[str] = None
+            try:
+                target_dir = abs_repo_dir
+                if self.staging_volume and self.staging_base_dir:
+                    staging_dir = self._prepare_staging_dir(abs_repo_dir)
+                    target_dir = staging_dir
+                return await self._exec_container(
+                    work_dir=target_dir,
+                    image=custom_image or image,
+                    cmd=custom_command or cmd,
+                    network_mode="none",
+                    memory_limit=self.memory_limit,
+                    timeout_seconds=self.timeout_seconds,
+                    env_vars={"CI": "true"},
+                    verification_mode="custom",
+                )
+            finally:
+                self._cleanup_staging_dir(staging_dir)
 
         plan = self.detect_sandbox_plan(abs_repo_dir)
 
@@ -500,6 +536,7 @@ class DockerSandboxRunner:
                 memory_limit=self.memory_limit,
                 timeout_seconds=self.timeout_seconds,
                 verification_mode=plan.verification_mode,
+                mount_workspace=(plan.verification_mode != "skipped"),
             )
 
         staging_dir: Optional[str] = None

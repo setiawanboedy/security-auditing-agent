@@ -298,3 +298,32 @@ async def test_send_message_does_not_retry_on_client_error():
     mock_sleep.assert_not_called()
 
 
+def test_resolve_run_id_does_not_fallback_to_unrelated_run(mock_runs_store):
+    bot = TelegramBotService()
+    assert bot._resolve_run_id("MERGE:run-deleted-9999:12") == "run-deleted-9999"
+    assert bot._resolve_run_id("APPROVE_UNKNOWN_CVE_9999") is None
+
+
+@pytest.mark.asyncio
+async def test_telegram_bot_fails_closed_when_chat_id_unconfigured(mock_runs_store, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    bot = TelegramBotService()
+    bot.default_chat_id = ""
+    bot.answer_callback_query = AsyncMock(return_value=True)
+    bot.send_message = AsyncMock(return_value={"ok": True})
+
+    cb = {
+        "id": "query-open",
+        "data": "APPROVE:run-test1234",
+        "from": {"first_name": "Stranger", "id": 77777},
+        "message": {"chat": {"id": 77777}}
+    }
+    await bot.process_callback_query(cb)
+    bot.answer_callback_query.assert_called_once_with("query-open", text="Akses tidak diizinkan.")
+
+    await bot.process_message({"text": "/status", "chat": {"id": 77777}})
+    bot.send_message.assert_called_once()
+    assert "[ACCESS DENIED]" in bot.send_message.call_args[0][1]
+
+
+
