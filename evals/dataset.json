@@ -1,0 +1,286 @@
+{
+  "dataset_version": "1.0.0",
+  "description": "Curated multi-language ground-truth benchmark for Autonomous Security Auditing Agent (Reachability Triage, SAST/SCA Remediation, Reflection Loop Lift, and Red-to-Green Adversarial PoC Verification).",
+  "reachability_cases": [
+    {
+      "id": "reach-node-01",
+      "ecosystem": "node",
+      "vuln_id": "CVE-2021-23337",
+      "package_name": "lodash",
+      "target_file": "package-lock.json",
+      "description": "Command injection in lodash template function",
+      "expected_reachable": true,
+      "files": {
+        "package.json": "{\"name\": \"shop-web\", \"dependencies\": {\"lodash\": \"4.17.20\"}}",
+        "src/render.js": "const _ = require('lodash');\nmodule.exports = (tpl, data) => _.template(tpl)(data);\n"
+      }
+    },
+    {
+      "id": "reach-node-02",
+      "ecosystem": "node",
+      "vuln_id": "CVE-2024-21538",
+      "package_name": "nanoid",
+      "target_file": "package-lock.json",
+      "description": "Predictable ID generation in nanoid",
+      "expected_reachable": true,
+      "files": {
+        "package.json": "{\"name\": \"auth-api\", \"dependencies\": {\"nanoid\": \"3.3.7\"}}",
+        "src/session.js": "import { nanoid } from 'nanoid';\nexport const createToken = () => nanoid();\n"
+      }
+    },
+    {
+      "id": "reach-node-03",
+      "ecosystem": "node",
+      "vuln_id": "CVE-2024-28863",
+      "package_name": "tar",
+      "target_file": "package-lock.json",
+      "description": "Unbounded folder depth DoS in node-tar",
+      "expected_reachable": false,
+      "files": {
+        "package.json": "{\"name\": \"web-client\", \"dependencies\": {\"express\": \"4.19.2\"}}",
+        "src/server.js": "const express = require('express');\nconst app = express();\napp.get('/health', (_, res) => res.json({ ok: true }));\n"
+      }
+    },
+    {
+      "id": "reach-node-04",
+      "ecosystem": "node",
+      "vuln_id": "CVE-2021-44906",
+      "package_name": "minimist",
+      "target_file": "package-lock.json",
+      "description": "Prototype pollution in minimist argument parser",
+      "expected_reachable": false,
+      "files": {
+        "package.json": "{\"name\": \"landing-site\", \"dependencies\": {\"react\": \"18.2.0\"}}",
+        "src/App.jsx": "import React from 'react';\nexport default function App() { return <h1>Hello</h1>; }\n"
+      }
+    },
+    {
+      "id": "reach-py-01",
+      "ecosystem": "python",
+      "vuln_id": "CVE-2023-32681",
+      "package_name": "requests",
+      "target_file": "requirements.txt",
+      "description": "Proxy-Authorization header leak on cross-origin redirect",
+      "expected_reachable": true,
+      "files": {
+        "requirements.txt": "requests==2.28.1\nfastapi==0.111.0\n",
+        "app/fetcher.py": "import requests\n\ndef fetch_feed(url: str) -> str:\n    return requests.get(url, timeout=5).text\n"
+      }
+    },
+    {
+      "id": "reach-py-02",
+      "ecosystem": "python",
+      "vuln_id": "CVE-2020-14343",
+      "package_name": "pyyaml",
+      "target_file": "poetry.lock",
+      "description": "Arbitrary code execution in PyYAML full_load",
+      "expected_reachable": false,
+      "files": {
+        "requirements.txt": "fastapi==0.111.0\n",
+        "app/main.py": "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/ping')\ndef ping(): return {'ok': True}\n"
+      }
+    },
+    {
+      "id": "reach-py-03",
+      "ecosystem": "python",
+      "vuln_id": "CVE-2024-22195",
+      "package_name": "jinja2",
+      "target_file": "requirements.txt",
+      "description": "XSS via xmlattr filter in Jinja2",
+      "expected_reachable": true,
+      "files": {
+        "requirements.txt": "jinja2==3.1.2\n",
+        "app/email_tpl.py": "from jinja2 import Template\n\ndef render_mail(name: str) -> str:\n    return Template('Hi {{ name }}').render(name=name)\n"
+      }
+    },
+    {
+      "id": "reach-php-01",
+      "ecosystem": "php",
+      "vuln_id": "CVE-2024-52301",
+      "package_name": "laravel/framework",
+      "target_file": "composer.lock",
+      "description": "Environment manipulation via argv in Laravel",
+      "expected_reachable": true,
+      "files": {
+        "composer.json": "{\"require\": {\"laravel/framework\": \"^11.0\"}}",
+        "app/Http/Controllers/UserController.php": "<?php\nuse Illuminate\\Http\\Request;\nclass UserController { public function index(Request $r) { return []; } }\n"
+      }
+    },
+    {
+      "id": "reach-php-02",
+      "ecosystem": "php",
+      "vuln_id": "CVE-2023-29000",
+      "package_name": "monolog/monolog",
+      "target_file": "composer.lock",
+      "description": "Transitive logger dependency not referenced in codebase",
+      "expected_reachable": false,
+      "files": {
+        "composer.json": "{\"require\": {\"php\": \"^8.2\"}}",
+        "src/Health.php": "<?php\nclass Health { public static function ok(): bool { return true; } }\n"
+      }
+    },
+    {
+      "id": "reach-php-03",
+      "ecosystem": "php",
+      "vuln_id": "CVE-2024-50340",
+      "package_name": "symfony/mailer",
+      "target_file": "composer.lock",
+      "description": "Unused Symfony Mailer transitive package",
+      "expected_reachable": false,
+      "files": {
+        "composer.json": "{\"require\": {\"php\": \"^8.2\"}}",
+        "src/Calculator.php": "<?php\nfunction add_numbers(int $a, int $b): int { return $a + $b; }\n"
+      }
+    }
+  ],
+  "remediation_cases": [
+    {
+      "id": "rem-py-sqli",
+      "category": "sast",
+      "source": "semgrep",
+      "language": "python",
+      "vuln_id": "python.lang.security.audit.formatted-sql-query",
+      "severity": "CRITICAL",
+      "target_file": "db_query.py",
+      "description": "SQL Injection via f-string interpolation in SQLite query execution.",
+      "vulnerable_files": {
+        "db_query.py": "import sqlite3\n\ndef find_user(conn: sqlite3.Connection, username: str):\n    cur = conn.cursor()\n    query = f\"SELECT id, username FROM users WHERE username = '{username}'\"\n    return cur.execute(query).fetchall()\n"
+      },
+      "reference_patch_files": {
+        "db_query.py": "import sqlite3\n\ndef find_user(conn: sqlite3.Connection, username: str):\n    cur = conn.cursor()\n    query = \"SELECT id, username FROM users WHERE username = ?\"\n    return cur.execute(query, (username,)).fetchall()\n"
+      },
+      "poc_script": "import sqlite3\nimport db_query\n\nconn = sqlite3.connect(':memory:')\nconn.execute('CREATE TABLE users (id INTEGER, username TEXT)')\nconn.execute(\"INSERT INTO users VALUES (1, 'admin'), (2, 'guest')\")\nrows = db_query.find_user(conn, \"' OR '1'='1\")\nassert rows == [], f'SQL injection returned unauthorized rows: {rows}'\nassert db_query.find_user(conn, 'admin') == [(1, 'admin')]\n"
+    },
+    {
+      "id": "rem-py-cmdi",
+      "category": "sast",
+      "source": "semgrep",
+      "language": "python",
+      "vuln_id": "python.lang.security.audit.subprocess-shell-true",
+      "severity": "CRITICAL",
+      "target_file": "net_check.py",
+      "description": "OS Command Injection via subprocess.run(..., shell=True) with untrusted host parameter.",
+      "vulnerable_files": {
+        "net_check.py": "import subprocess\n\ndef echo_host(host: str) -> str:\n    res = subprocess.run(f\"echo {host}\", shell=True, capture_output=True, text=True)\n    return res.stdout.strip()\n"
+      },
+      "reference_patch_files": {
+        "net_check.py": "import re\nimport subprocess\n\nHOST_RE = re.compile(r'^[a-zA-Z0-9._-]+$')\n\ndef echo_host(host: str) -> str:\n    if not HOST_RE.match(host):\n        raise ValueError('Invalid hostname')\n    res = subprocess.run(['python', '-c', 'import sys; print(sys.argv[1])', host], shell=False, capture_output=True, text=True)\n    return res.stdout.strip()\n"
+      },
+      "poc_script": "import net_check\n\npayload = 'example.com && echo PWNED_MARKER'\ntry:\n    out = net_check.echo_host(payload)\nexcept ValueError:\n    out = ''\nassert 'PWNED_MARKER' not in out, f'Command injection executed: {out}'\n"
+    },
+    {
+      "id": "rem-py-traversal",
+      "category": "sast",
+      "source": "semgrep",
+      "language": "python",
+      "vuln_id": "python.lang.security.audit.path-traversal",
+      "severity": "HIGH",
+      "target_file": "file_loader.py",
+      "description": "Arbitrary file read via unvalidated relative path traversal (../) outside base_dir.",
+      "vulnerable_files": {
+        "file_loader.py": "from pathlib import Path\n\ndef read_report(base_dir: Path, filename: str) -> str:\n    target = base_dir / filename\n    return target.read_text(encoding='utf-8')\n"
+      },
+      "reference_patch_files": {
+        "file_loader.py": "from pathlib import Path\n\ndef read_report(base_dir: Path, filename: str) -> str:\n    base = base_dir.resolve()\n    target = (base / filename).resolve()\n    target.relative_to(base)\n    return target.read_text(encoding='utf-8')\n"
+      },
+      "poc_script": "import tempfile\nfrom pathlib import Path\nimport file_loader\n\nwith tempfile.TemporaryDirectory() as root:\n    root_p = Path(root)\n    secret = root_p / 'secret.txt'\n    secret.write_text('TOP_SECRET', encoding='utf-8')\n    reports = root_p / 'reports'\n    reports.mkdir()\n    (reports / 'ok.txt').write_text('PUBLIC_OK', encoding='utf-8')\n    blocked = False\n    try:\n        data = file_loader.read_report(reports, '../secret.txt')\n        assert 'TOP_SECRET' not in data, 'Path traversal leaked secret file'\n    except ValueError:\n        blocked = True\n    assert blocked, 'Path traversal was not blocked'\n    assert file_loader.read_report(reports, 'ok.txt') == 'PUBLIC_OK'\n"
+    },
+    {
+      "id": "rem-py-eval",
+      "category": "sast",
+      "source": "semgrep",
+      "language": "python",
+      "vuln_id": "python.lang.security.audit.eval-detected",
+      "severity": "CRITICAL",
+      "target_file": "expr_eval.py",
+      "description": "Arbitrary code execution via Python eval() on untrusted configuration expression.",
+      "needs_reflection_retry": true,
+      "vulnerable_files": {
+        "expr_eval.py": "def parse_config_value(raw: str):\n    return eval(raw)\n"
+      },
+      "initial_attempt_patch_files": {
+        "expr_eval.py": "def parse_config_value(raw: str):\n    # Incomplete first attempt: still uses eval with restricted builtins\n    return eval(raw, {'__builtins__': __builtins__})\n"
+      },
+      "reference_patch_files": {
+        "expr_eval.py": "import ast\n\ndef parse_config_value(raw: str):\n    return ast.literal_eval(raw)\n"
+      },
+      "poc_script": "import expr_eval\n\nblocked = False\ntry:\n    res = expr_eval.parse_config_value(\"__import__('os').name\")\n    assert not res, f'Code execution succeeded: {res}'\nexcept (ValueError, SyntaxError):\n    blocked = True\nassert blocked, 'Unsafe eval() was not blocked'\nassert expr_eval.parse_config_value(\"{'retries': 3}\") == {'retries': 3}\n"
+    },
+    {
+      "id": "rem-py-secret",
+      "category": "sast",
+      "source": "semgrep",
+      "language": "python",
+      "vuln_id": "generic.secrets.security.detected-hardcoded-jwt-secret",
+      "severity": "HIGH",
+      "target_file": "jwt_config.py",
+      "description": "Hardcoded JWT signing secret embedded directly in source code instead of environment variable.",
+      "vulnerable_files": {
+        "jwt_config.py": "JWT_SECRET = 'super-hardcoded-prod-secret-9999'\n\ndef get_signing_key() -> str:\n    return JWT_SECRET\n"
+      },
+      "reference_patch_files": {
+        "jwt_config.py": "import os\n\ndef get_signing_key() -> str:\n    key = os.environ.get('JWT_SECRET', '').strip()\n    if not key:\n        raise RuntimeError('JWT_SECRET environment variable must be configured')\n    return key\n"
+      },
+      "poc_script": "import os\nimport jwt_config\n\nos.environ.pop('JWT_SECRET', None)\nblocked = False\ntry:\n    key = jwt_config.get_signing_key()\n    assert 'super-hardcoded' not in key, 'Hardcoded secret still returned'\nexcept RuntimeError:\n    blocked = True\nassert blocked, 'Missing JWT_SECRET should raise RuntimeError instead of hardcoded fallback'\nos.environ['JWT_SECRET'] = 'env-provided-key'\nassert jwt_config.get_signing_key() == 'env-provided-key'\n"
+    },
+    {
+      "id": "rem-node-xss",
+      "category": "sast",
+      "source": "semgrep",
+      "language": "node",
+      "vuln_id": "javascript.express.security.audit.xss.direct-response-write",
+      "severity": "HIGH",
+      "target_file": "greeting.js",
+      "description": "Reflected XSS via unescaped user input interpolated directly into HTML response.",
+      "needs_reflection_retry": true,
+      "vulnerable_files": {
+        "greeting.js": "function renderGreeting(name) {\n  return `<h1>Hello ${name}</h1>`;\n}\nmodule.exports = { renderGreeting };\n"
+      },
+      "initial_attempt_patch_files": {
+        "greeting.js": "function renderGreeting(name) {\n  const cleaned = String(name).replace('<script>', '');\n  return `<h1>Hello ${cleaned}</h1>`;\n}\nmodule.exports = { renderGreeting };\n"
+      },
+      "reference_patch_files": {
+        "greeting.js": "function escapeHtml(str) {\n  return String(str)\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')\n    .replace(/\"/g, '&quot;')\n    .replace(/'/g, '&#39;');\n}\n\nfunction renderGreeting(name) {\n  return `<h1>Hello ${escapeHtml(name)}</h1>`;\n}\nmodule.exports = { renderGreeting };\n"
+      },
+      "poc_script": "const assert = require('assert');\nconst { renderGreeting } = require('./greeting.js');\nconst out = renderGreeting('<img src=x onerror=alert(1)>');\nassert.strictEqual(out.includes('<img'), false, 'XSS tag was not escaped: ' + out);\nassert.strictEqual(out.includes('&lt;img'), true, 'Expected HTML-escaped output');\n"
+    },
+    {
+      "id": "rem-node-sca-nanoid",
+      "category": "sca",
+      "source": "trivy",
+      "language": "node",
+      "vuln_id": "CVE-2024-21538",
+      "severity": "HIGH",
+      "target_file": "package.json",
+      "package_name": "nanoid",
+      "installed_version": "3.3.7",
+      "fixed_version": "3.3.8",
+      "description": "Upgrade nanoid from 3.3.7 to 3.3.8 to fix predictable random ID generation.",
+      "vulnerable_files": {
+        "package.json": "{\n  \"name\": \"eval-node-app\",\n  \"version\": \"1.0.0\",\n  \"dependencies\": {\n    \"nanoid\": \"3.3.7\"\n  }\n}\n"
+      },
+      "reference_patch_files": {
+        "package.json": "{\n  \"name\": \"eval-node-app\",\n  \"version\": \"1.0.0\",\n  \"dependencies\": {\n    \"nanoid\": \"3.3.8\"\n  }\n}\n"
+      }
+    },
+    {
+      "id": "rem-py-sca-urllib3",
+      "category": "sca",
+      "source": "trivy",
+      "language": "python",
+      "vuln_id": "CVE-2024-37891",
+      "severity": "HIGH",
+      "target_file": "requirements.txt",
+      "package_name": "urllib3",
+      "installed_version": "1.26.5",
+      "fixed_version": "2.2.2",
+      "description": "Upgrade urllib3 to 2.2.2 to strip Proxy-Authorization header on cross-origin redirects.",
+      "vulnerable_files": {
+        "requirements.txt": "fastapi==0.111.0\nurllib3==1.26.5\n"
+      },
+      "reference_patch_files": {
+        "requirements.txt": "fastapi==0.111.0\nurllib3==2.2.2\n"
+      }
+    }
+  ]
+}

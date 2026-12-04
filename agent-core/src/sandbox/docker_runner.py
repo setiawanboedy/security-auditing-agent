@@ -25,6 +25,21 @@ class TestRunResult(NamedTuple):
     verification_mode: str = "test"
 
 
+class PoCRunResult(NamedTuple):
+    __test__ = False
+    passed: bool
+    status: str  # red_to_green_passed | red_failed_to_reproduce | green_failed | skipped | error
+    red_exit_code: Optional[int]
+    red_reproduced: bool
+    green_exit_code: Optional[int]
+    green_passed: bool
+    red_output: str
+    green_output: str
+    poc_filename: str
+    language: str
+    docker_unavailable: bool = False
+
+
 @dataclass
 class SandboxExecutionPlan:
     ecosystem: str
@@ -632,6 +647,192 @@ class DockerSandboxRunner:
                 stderr=stage2_res.stderr,
                 stage_failed=None if stage2_res.passed else "stage2_verify",
                 verification_mode=plan.verification_mode,
+            )
+        finally:
+            self._cleanup_staging_dir(staging_dir)
+
+    @staticmethod
+    def detect_poc_runtime(target_file: str) -> Optional[tuple[str, str, str, List[str]]]:
+        """Map a SAST target file extension to (language, docker_image, poc_filename, command)."""
+        suffix = Path(target_file).suffix.lower()
+        if suffix == ".py":
+            return ("python", "python:3.11-slim", "_secbot_poc_test.py", ["python3", "_secbot_poc_test.py"])
+        if suffix in {".js", ".cjs"}:
+            return ("node", "node:20-alpine", "_secbot_poc_test.js", ["node", "_secbot_poc_test.js"])
+        if suffix in {".mjs", ".ts", ".jsx", ".tsx"}:
+            return ("node", "node:20-alpine", "_secbot_poc_test.mjs", ["node", "_secbot_poc_test.mjs"])
+        if suffix in {".php", ".phtml"}:
+            return ("php", "php:8.2-cli-alpine", "_secbot_poc_test.php", ["php", "_secbot_poc_test.php"])
+        return None
+
+    @staticmethod
+    def _is_docker_unavailable(output: str) -> bool:
+        lower = (output or "").lower()
+        return any(
+            phrase in lower
+            for phrase in (
+                "cannot connect to the docker daemon",
+                "is the docker daemon running",
+                "docker: not found",
+                "docker: command not found",
+                "no such file or directory: 'docker'",
+                "the system cannot find the file specified",
+            )
+        )
+
+    async def run_adversarial_poc(
+        self,
+        repo_dir: str,
+        target_rel_path: str,
+        pre_patch_content: str,
+        poc_code: str,
+        timeout_seconds: int = 60,
+    ) -> PoCRunResult:
+        """Run a Red-to-Green adversarial PoC inside isolated --network none staging containers.
+
+        1. RED phase: Run PoC against pre-patch vulnerable code -> MUST FAIL (exit_code != 0).
+        2. GREEN phase: Run identical PoC against post-patch code -> MUST PASS (exit_code == 0).
+        """
+        runtime = self.detect_poc_runtime(target_rel_path)
+        if not runtime:
+            return PoCRunResult(
+                passed=False,
+                status="skipped",
+                red_exit_code=None,
+                red_reproduced=False,
+                green_exit_code=None,
+                green_passed=False,
+                red_output="",
+                green_output="",
+                poc_filename="",
+                language="unsupported",
+                docker_unavailable=False,
+            )
+
+        language, image, poc_filename, cmd = runtime
+        abs_repo_dir = os.path.abspath(repo_dir)
+        patched_file_path = (Path(abs_repo_dir) / target_rel_path).resolve()
+        try:
+            patched_file_path.relative_to(Path(abs_repo_dir).resolve())
+        except ValueError:
+            return PoCRunResult(
+                passed=False,
+                status="error",
+                red_exit_code=None,
+                red_reproduced=False,
+                green_exit_code=None,
+                green_passed=False,
+                red_output="Target path escapes repository root.",
+                green_output="",
+                poc_filename=poc_filename,
+                language=language,
+            )
+
+        if not patched_file_path.exists():
+            return PoCRunResult(
+                passed=False,
+                status="error",
+                red_exit_code=None,
+                red_reproduced=False,
+                green_exit_code=None,
+                green_passed=False,
+                red_output=f"Patched file not found: {target_rel_path}",
+                green_output="",
+                poc_filename=poc_filename,
+                language=language,
+            )
+
+        patched_content = patched_file_path.read_text(encoding="utf-8", errors="ignore")
+        staging_dir: Optional[str] = None
+        try:
+            staging_dir = self._prepare_staging_dir(abs_repo_dir)
+            staged_target = Path(staging_dir) / target_rel_path
+            staged_target.parent.mkdir(parents=True, exist_ok=True)
+            staged_poc = Path(staging_dir) / poc_filename
+            staged_poc.write_text(poc_code, encoding="utf-8")
+
+            # Phase 1 (RED): Write original vulnerable code and expect non-zero exit
+            staged_target.write_text(pre_patch_content, encoding="utf-8")
+            red_res = await self._exec_container(
+                work_dir=staging_dir,
+                image=image,
+                cmd=cmd,
+                network_mode="none",
+                memory_limit=self.memory_limit,
+                timeout_seconds=timeout_seconds,
+                env_vars={"CI": "true", "SECBOT_POC_PHASE": "red"},
+                verification_mode="adversarial_poc_red",
+            )
+            red_combined = "\n".join(p for p in [red_res.stdout.strip(), red_res.stderr.strip()] if p)
+
+            if self._is_docker_unavailable(red_combined):
+                return PoCRunResult(
+                    passed=False,
+                    status="skipped",
+                    red_exit_code=red_res.exit_code,
+                    red_reproduced=False,
+                    green_exit_code=None,
+                    green_passed=False,
+                    red_output=red_combined,
+                    green_output="",
+                    poc_filename=poc_filename,
+                    language=language,
+                    docker_unavailable=True,
+                )
+
+            if red_res.exit_code == 0:
+                return PoCRunResult(
+                    passed=False,
+                    status="red_failed_to_reproduce",
+                    red_exit_code=0,
+                    red_reproduced=False,
+                    green_exit_code=None,
+                    green_passed=False,
+                    red_output=red_combined or "PoC exited 0 on pre-patch code (failed to reproduce vulnerability).",
+                    green_output="",
+                    poc_filename=poc_filename,
+                    language=language,
+                )
+
+            # Phase 2 (GREEN): Restore patched code and expect exit 0
+            staged_target.write_text(patched_content, encoding="utf-8")
+            green_res = await self._exec_container(
+                work_dir=staging_dir,
+                image=image,
+                cmd=cmd,
+                network_mode="none",
+                memory_limit=self.memory_limit,
+                timeout_seconds=timeout_seconds,
+                env_vars={"CI": "true", "SECBOT_POC_PHASE": "green"},
+                verification_mode="adversarial_poc_green",
+            )
+            green_combined = "\n".join(p for p in [green_res.stdout.strip(), green_res.stderr.strip()] if p)
+
+            if green_res.exit_code == 0:
+                return PoCRunResult(
+                    passed=True,
+                    status="red_to_green_passed",
+                    red_exit_code=red_res.exit_code,
+                    red_reproduced=True,
+                    green_exit_code=0,
+                    green_passed=True,
+                    red_output=red_combined,
+                    green_output=green_combined,
+                    poc_filename=poc_filename,
+                    language=language,
+                )
+
+            return PoCRunResult(
+                passed=False,
+                status="green_failed",
+                red_exit_code=red_res.exit_code,
+                red_reproduced=True,
+                green_exit_code=green_res.exit_code,
+                green_passed=False,
+                red_output=red_combined,
+                green_output=green_combined or f"PoC still failed after patch (exit {green_res.exit_code}).",
+                poc_filename=poc_filename,
+                language=language,
             )
         finally:
             self._cleanup_staging_dir(staging_dir)

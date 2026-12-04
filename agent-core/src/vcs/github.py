@@ -35,7 +35,8 @@ class GitHubClient:
         diff_text: str,
         test_output: Optional[str] = None,
         sandbox_skipped: bool = False,
-        vulns: Optional[List[VulnerabilityItem]] = None
+        vulns: Optional[List[VulnerabilityItem]] = None,
+        poc_verification: Optional[Any] = None,
     ) -> str:
         """Format a rich, transparent markdown PR description for security reviewers."""
         items = vulns if (vulns and len(vulns) > 1) else [vuln]
@@ -88,6 +89,40 @@ class GitHubClient:
 
 ```text
 {test_output[:2000]}
+```
+</details>
+"""
+
+        if poc_verification:
+            poc = poc_verification.model_dump() if hasattr(poc_verification, "model_dump") else dict(poc_verification)
+            poc_status = poc.get("status")
+            if poc_status == "red_to_green_passed":
+                lang = poc.get("language") or "text"
+                body += f"""
+### Adversarial PoC Verification (Red -> Green Proof)
+- **Status**: **VERIFIED RED -> GREEN** (`--network none` isolated container)
+- **Target**: `{poc.get('target_vuln_id')}` in `{poc.get('target_file')}`
+- **Proof**: Pre-patch vulnerable code **FAILED** (`exit {poc.get('red_exit_code')}`), Post-patch fixed code **PASSED** (`exit {poc.get('green_exit_code')}`)
+"""
+                if poc.get("poc_code"):
+                    body += f"""<details>
+<summary>View Generated Adversarial PoC Script ({poc.get('poc_filename') or 'poc_test'})</summary>
+
+```{lang}
+{str(poc.get('poc_code'))[:2500]}
+```
+</details>
+"""
+                if poc.get("red_output") or poc.get("green_output"):
+                    body += f"""<details>
+<summary>View Red -> Green Execution Output</summary>
+
+```text
+[RED - Pre-Patch (exit {poc.get('red_exit_code')})]
+{str(poc.get('red_output') or '').strip()[:1000]}
+
+[GREEN - Post-Patch (exit {poc.get('green_exit_code')})]
+{str(poc.get('green_output') or '').strip()[:1000]}
 ```
 </details>
 """

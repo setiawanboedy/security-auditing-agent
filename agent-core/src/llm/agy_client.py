@@ -2,10 +2,12 @@ import os
 import asyncio
 import logging
 import shutil
+import time
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 
 from ..config import settings
+from .telemetry import emit_llm_trace, estimate_tokens, get_trace_context, llm_trace_context
 
 logger = logging.getLogger(__name__)
 
@@ -113,14 +115,46 @@ class AgyClient:
         return stdout_bytes.decode(errors="replace").strip()
 
     async def run_prompt(self, prompt: str, system_instructions: Optional[str] = None) -> str:
-        """Send prompt to Antigravity (tries SDK first, falls back to CLI)."""
-        if self._sdk_available:
-            try:
-                return await self._execute_via_sdk(prompt, system_instructions)
-            except Exception as e:
-                logger.warning(f"AGY SDK invocation failed: {e}. Falling back to CLI subprocess.")
+        """Send prompt to Antigravity (tries SDK first, falls back to CLI) with telemetry tracking."""
+        combined_prompt = f"{system_instructions or ''}\n{prompt}"
+        prompt_tokens = estimate_tokens(combined_prompt)
+        t0 = time.perf_counter()
 
-        return await self._execute_via_cli(prompt, system_instructions)
+        try:
+            result: Optional[str] = None
+            if self._sdk_available:
+                try:
+                    result = await self._execute_via_sdk(prompt, system_instructions)
+                except Exception as e:
+                    logger.warning(f"AGY SDK invocation failed: {e}. Falling back to CLI subprocess.")
+
+            if result is None:
+                result = await self._execute_via_cli(prompt, system_instructions)
+
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            await emit_llm_trace(
+                provider="agy",
+                model=self.model or "agy",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=estimate_tokens(result),
+                latency_ms=latency_ms,
+                usage_source="estimated",
+                status="success",
+            )
+            return result
+        except Exception as e:
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            await emit_llm_trace(
+                provider="agy",
+                model=self.model or "agy",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=0,
+                latency_ms=latency_ms,
+                usage_source="estimated",
+                status="error",
+                error_message=str(e),
+            )
+            raise
 
     async def check_reachability(
         self,
@@ -143,7 +177,9 @@ class AgyClient:
             "Is the vulnerable package/function reachable or imported?"
         )
 
-        response_text = await self.run_prompt(user_prompt, system_instructions=system_prompt)
+        node_name = get_trace_context().get("node_name") or "reachability_triage"
+        with llm_trace_context(node_name=node_name):
+            response_text = await self.run_prompt(user_prompt, system_instructions=system_prompt)
         return {"raw": response_text}
 
     async def generate_code_patch(
@@ -190,5 +226,57 @@ class AgyClient:
 
         user_prompt += f"\nCurrent File Content:\n```\n{file_content}\n```\n"
 
-        return await self.run_prompt(user_prompt, system_instructions=system_prompt)
+        ctx = get_trace_context()
+        with llm_trace_context(
+            node_name=ctx.get("node_name") or "patch_generation",
+            vuln_id=ctx.get("vuln_id") or vuln_id,
+        ):
+            return await self.run_prompt(user_prompt, system_instructions=system_prompt)
+
+    async def generate_adversarial_poc(
+        self,
+        file_path: str,
+        vulnerable_content: str,
+        patched_content: str,
+        vuln_id: str,
+        vuln_description: str,
+        language: str,
+        previous_failure: Optional[str] = None,
+    ) -> str:
+        """Generate a self-contained Red-to-Green adversarial security PoC test via AGY."""
+        system_prompt = (
+            "You are a Senior Offensive Security & AppSec Test Engineer. "
+            "Write a minimal, deterministic, self-contained security regression test (PoC) "
+            "using ONLY the target language's standard library (zero third-party packages, zero network calls). "
+            "REQUIREMENTS:\n"
+            "1. When executed against the VULNERABLE code, the script MUST FAIL (exit non-zero / raise assertion error) "
+            "to prove the exploit or insecure behavior is reproduced (RED).\n"
+            "2. When executed against the PATCHED code, the script MUST PASS (exit 0) to prove the vulnerability is neutralized (GREEN).\n"
+            "3. Load or inspect the target file directly from the current working directory using its relative path.\n"
+            "4. CRITICAL: Output ONLY the complete runnable test script wrapped in a single ``` code block, with no prose."
+        )
+
+        user_prompt = (
+            f"Target File: {file_path}\n"
+            f"Language: {language}\n"
+            f"Vulnerability ID: {vuln_id}\n"
+            f"Description: {vuln_description}\n"
+        )
+        if previous_failure:
+            user_prompt += (
+                f"\n[PREVIOUS POC ATTEMPT FAILED]\n{previous_failure}\n"
+                "Revise the test so it fails reliably on the vulnerable version and passes on the patched version.\n"
+            )
+
+        user_prompt += (
+            f"\n--- VULNERABLE FILE (MUST FAIL / RED) ---\n```\n{vulnerable_content[:12000]}\n```\n"
+            f"\n--- PATCHED FILE (MUST PASS / GREEN) ---\n```\n{patched_content[:12000]}\n```\n"
+        )
+
+        ctx = get_trace_context()
+        with llm_trace_context(
+            node_name=ctx.get("node_name") or "adversarial_poc",
+            vuln_id=ctx.get("vuln_id") or vuln_id,
+        ):
+            return await self.run_prompt(user_prompt, system_instructions=system_prompt)
 

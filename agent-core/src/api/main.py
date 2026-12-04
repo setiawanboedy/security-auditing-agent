@@ -15,6 +15,13 @@ from ..graph.workflow import create_security_agent_graph
 from ..config import settings
 from ..db.pipeline_db import init_pipeline_db, close_db_pool
 from ..db.auth_db import init_auth_table, restore_auth_sessions_to_runtime
+from ..db.trace_db import (
+    init_trace_table,
+    get_llm_analytics_summary,
+    get_traces_for_run,
+    aggregate_traces,
+)
+from ..evals.runner import load_latest_eval_report
 from ..db.schedule_db import (
     init_schedule_table,
     get_scheduled_repositories,
@@ -38,6 +45,9 @@ from .auth import (
     get_configured_auth_token,
     get_configured_telegram_webhook_secret,
     is_https_request,
+    is_public_readonly_request,
+    is_public_showcase_mode,
+    is_request_admin,
     is_valid_auth_token,
     is_valid_callback_secret,
     is_valid_telegram_webhook_secret,
@@ -78,6 +88,7 @@ async def lifespan(app: FastAPI):
     await init_pipeline_db()
     await init_auth_table()
     await init_schedule_table()
+    await init_trace_table()
     await restore_auth_sessions_to_runtime()
     await sync_all_from_db()
     sched_cfg = await get_scheduler_config()
@@ -113,15 +124,21 @@ app = FastAPI(
 
 @app.middleware("http")
 async def dashboard_auth_middleware(request: Request, call_next):
-    """Enforce DASHBOARD_AUTH_TOKEN on HTTP routes when configured."""
+    """Enforce DASHBOARD_AUTH_TOKEN on HTTP routes (allowing read-only GETs when PUBLIC_SHOWCASE_MODE=true)."""
     token = get_configured_auth_token()
+    is_admin = is_request_admin(request)
+    request.state.is_admin = is_admin
     is_telegram_webhook_with_secret = (
         request.url.path == "/api/telegram/webhook"
         and bool(get_configured_telegram_webhook_secret())
     )
-    if token and request.url.path not in PUBLIC_EXEMPT_PATHS and not is_telegram_webhook_with_secret:
-        candidate = extract_http_token(request)
-        if not is_valid_auth_token(candidate):
+    if (
+        token
+        and request.url.path not in PUBLIC_EXEMPT_PATHS
+        and not is_telegram_webhook_with_secret
+        and not is_public_readonly_request(request)
+    ):
+        if not is_admin:
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Unauthorized: valid DASHBOARD_AUTH_TOKEN required"},
@@ -629,3 +646,107 @@ async def handle_telegram_webhook(request: Dict[str, Any], http_request: Request
     elif "message" in request:
         asyncio.create_task(telegram_service.process_message(request["message"]))
     return {"ok": True}
+
+
+@app.get("/api/analytics/llm")
+async def get_llm_analytics(days: int = 30) -> Dict[str, Any]:
+    """Return aggregated LLM observability & FinOps telemetry metrics."""
+    return await get_llm_analytics_summary(days=days)
+
+
+@app.get("/api/analytics/evals")
+async def get_eval_analytics() -> Dict[str, Any]:
+    """Return the latest curated ground-truth AI evaluation benchmark report."""
+    report = load_latest_eval_report()
+    if not report:
+        return {
+            "available": False,
+            "message": "No evaluation report found. Run `python scripts/run_evals.py` to generate one.",
+        }
+    return {"available": True, **report}
+
+
+@app.get("/api/analytics/overview")
+async def get_analytics_overview(days: int = 30) -> Dict[str, Any]:
+    """Return unified AI Analytics payload (LLM FinOps telemetry + Eval benchmark + Pipeline stats)."""
+    llm_summary = await get_llm_analytics_summary(days=days)
+    eval_report = load_latest_eval_report()
+
+    runs = list(RUNS_STORE.values())
+    prs_created = sum(1 for r in runs if r.get("status") in ("PR_CREATED", "PR_MERGED") or r.get("pr_url"))
+    prs_merged = sum(1 for r in runs if r.get("status") == "PR_MERGED")
+    verified_runs = sum(1 for r in runs if r.get("is_verified"))
+    poc_verified_runs = 0
+    for r in runs:
+        st = r.get("state") or {}
+        poc = st.get("poc_verification") if isinstance(st, dict) else None
+        if isinstance(poc, dict) and poc.get("status") == "red_to_green_passed":
+            poc_verified_runs += 1
+
+    return {
+        "llm": llm_summary,
+        "evals": ({"available": True, **eval_report} if eval_report else {"available": False}),
+        "pipeline": {
+            "total_runs": len(runs),
+            "verified_runs": verified_runs,
+            "prs_created": prs_created,
+            "prs_merged": prs_merged,
+            "poc_verified_runs": poc_verified_runs,
+        },
+    }
+
+
+class AdminUnlockRequest(BaseModel):
+    token: str
+
+
+@app.get("/api/auth/session")
+async def get_auth_session_status(request: Request) -> Dict[str, Any]:
+    """Return current session privileges so the Dashboard renders Read-Only Showcase vs Admin controls."""
+    return {
+        "auth_required": bool(get_configured_auth_token()),
+        "is_admin": is_request_admin(request),
+        "public_showcase_mode": is_public_showcase_mode(),
+    }
+
+
+@app.post("/api/auth/unlock")
+async def unlock_admin_session(payload: AdminUnlockRequest, request: Request) -> JSONResponse:
+    """Validate DASHBOARD_AUTH_TOKEN and set an HttpOnly admin session cookie."""
+    token = get_configured_auth_token()
+    if not token:
+        return JSONResponse({"status": "unlocked", "is_admin": True, "auth_required": False})
+    if not is_valid_auth_token(payload.token):
+        raise HTTPException(status_code=401, detail="Invalid DASHBOARD_AUTH_TOKEN.")
+
+    resp = JSONResponse({"status": "unlocked", "is_admin": True, "auth_required": True})
+    resp.set_cookie(
+        key=AUTH_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_request(request),
+        path="/",
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+async def lock_admin_session() -> JSONResponse:
+    """Clear the admin session cookie and return to Read-Only Showcase Mode."""
+    resp = JSONResponse({"status": "locked", "is_admin": False})
+    resp.delete_cookie(key=AUTH_COOKIE_NAME, path="/")
+    return resp
+
+
+@app.get("/api/runs/{run_id}/traces")
+async def get_run_llm_traces(run_id: str) -> Dict[str, Any]:
+    """Return ordered LLM invocation traces and summary metrics for a specific run."""
+    traces = await get_traces_for_run(run_id)
+    summary = aggregate_traces(traces)
+    summary.pop("recent_traces", None)
+    return {
+        "run_id": run_id,
+        "summary": summary,
+        "traces": traces,
+    }

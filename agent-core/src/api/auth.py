@@ -10,7 +10,55 @@ PUBLIC_EXEMPT_PATHS = {
     "/health",
     "/api/github/oauth/callback",
     "/remediate/callback",
+    "/api/auth/unlock",
+    "/api/auth/logout",
 }
+
+PUBLIC_READONLY_GET_PATHS = {
+    "/",
+    "/dashboard",
+    "/api/auth/session",
+    "/api/analytics/llm",
+    "/api/analytics/evals",
+    "/api/analytics/overview",
+    "/api/scan/recent",
+    "/api/runs",
+    "/api/agy/status",
+    "/api/github/status",
+}
+
+
+def is_public_showcase_mode() -> bool:
+    """Return True when anonymous visitors can view the read-only portfolio dashboard."""
+    if getattr(settings, "public_showcase_mode", False):
+        return True
+    env_val = os.environ.get("PUBLIC_SHOWCASE_MODE")
+    if env_val is not None:
+        return env_val.strip().lower() in ("1", "true", "yes", "on")
+    return False
+
+
+def is_public_readonly_request(request: Request) -> bool:
+    """Return True if request is an allowed read-only GET/HEAD route in Public Showcase Mode."""
+    if not is_public_showcase_mode():
+        return False
+    if request.method.upper() not in ("GET", "HEAD"):
+        return False
+    path = request.url.path
+    if path in PUBLIC_READONLY_GET_PATHS:
+        return True
+    if path.startswith("/scan/status/"):
+        return True
+    if path.startswith("/api/runs/") and path.endswith("/traces"):
+        return True
+    return False
+
+
+def is_request_admin(request: Request) -> bool:
+    """Return True if auth is disabled or the request carries a valid DASHBOARD_AUTH_TOKEN."""
+    if not get_configured_auth_token():
+        return True
+    return is_valid_auth_token(extract_http_token(request))
 
 
 def get_configured_auth_token() -> str:

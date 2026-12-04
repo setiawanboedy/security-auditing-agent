@@ -53,7 +53,26 @@
                     <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
                     Agent Core Active
                 </span>
-                <a x-show="terminalEnabled" x-cloak href="/terminal" target="_blank" class="text-xs text-slate-300 hover:text-white px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800/60 hover:bg-slate-800 transition flex items-center gap-1.5">
+                <button type="button"
+                        x-show="authStatus.auth_required && !authStatus.is_admin"
+                        x-cloak
+                        @click="showUnlockModal = true; unlockError = ''"
+                        class="text-xs text-amber-300 hover:text-white px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 transition flex items-center gap-1.5">
+                    <span>Showcase Mode</span>
+                    <span class="text-slate-500">|</span>
+                    <span class="font-semibold text-white">Admin Unlock</span>
+                </button>
+                <button type="button"
+                        x-show="authStatus.auth_required && authStatus.is_admin"
+                        x-cloak
+                        @click="lockAdmin()"
+                        class="text-xs text-emerald-300 hover:text-rose-300 px-3 py-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 transition flex items-center gap-1.5"
+                        title="Return to Read-Only Showcase Mode">
+                    <span>Admin Unlocked</span>
+                    <span class="text-slate-500">|</span>
+                    <span>Lock</span>
+                </button>
+                <a x-show="terminalEnabled && authStatus.is_admin" x-cloak href="/terminal" target="_blank" class="text-xs text-slate-300 hover:text-white px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800/60 hover:bg-slate-800 transition flex items-center gap-1.5">
                     <!-- Terminal SVG -->
                     <svg class="w-3.5 h-3.5 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <polyline points="4 17 10 11 4 5"/>
@@ -65,8 +84,242 @@
         </div>
     </header>
 
+    <!-- Admin Unlock Modal -->
+    <div x-show="showUnlockModal" x-cloak class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div class="flex items-center justify-between">
+                <h3 class="text-sm font-bold text-white uppercase tracking-wider">Admin Unlock</h3>
+                <button type="button" @click="showUnlockModal = false" class="text-slate-400 hover:text-white text-xs">Close</button>
+            </div>
+            <p class="text-xs text-slate-400">
+                Enter <code class="text-slate-200 font-mono">DASHBOARD_AUTH_TOKEN</code> to unlock scan triggers, repository management, and administrative actions.
+            </p>
+            <form @submit.prevent="submitAdminUnlock()" class="space-y-3">
+                <input type="password"
+                       x-model="unlockTokenInput"
+                       placeholder="Paste DASHBOARD_AUTH_TOKEN..."
+                       class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-blue-500">
+                <div x-show="unlockError" class="text-xs text-rose-400" x-text="unlockError"></div>
+                <div class="flex items-center justify-end gap-2">
+                    <button type="button" @click="showUnlockModal = false" class="px-3 py-1.5 text-xs text-slate-400 hover:text-white rounded-lg border border-slate-700">Cancel</button>
+                    <button type="submit" :disabled="isUnlocking" class="px-4 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg disabled:opacity-50">
+                        <span x-text="isUnlocking ? 'Verifying...' : 'Unlock Controls'"></span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- Main Content Container -->
     <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+
+        <!-- Read-Only Showcase Notice for Visitors / Recruiters -->
+        <div x-show="authStatus.auth_required && !authStatus.is_admin" x-cloak
+             class="p-4 bg-indigo-950/40 border border-indigo-500/30 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="space-y-0.5">
+                <div class="text-xs font-bold uppercase tracking-wider text-indigo-300">Public Portfolio Showcase Mode (Read-Only)</div>
+                <p class="text-xs text-slate-300">
+                    Explore curated AI evaluation benchmarks (Pass@1 vs Pass@3, Reachability F1, Adversarial PoC Red-&gt;Green), live LLM FinOps telemetry, and pipeline audit logs without login. Mutation controls are locked for admin use.
+                </p>
+            </div>
+            <button type="button" @click="showUnlockModal = true; unlockError = ''"
+                    class="shrink-0 text-xs font-semibold px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white transition">
+                Admin Unlock
+            </button>
+        </div>
+
+        <!-- Section 0: AI Engineering Analytics, Benchmarks & FinOps Telemetry -->
+        <section class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-sm space-y-5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-base font-bold text-white flex items-center gap-2">
+                        <span>AI Engineering Analytics &amp; Benchmark</span>
+                        <span x-show="analytics.evals && analytics.evals.available"
+                              class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-300 border border-blue-500/20"
+                              x-text="analytics.evals && analytics.evals.mode ? analytics.evals.mode : 'benchmark'"></span>
+                    </h2>
+                    <p class="text-xs text-slate-400">Ground-truth evaluation metrics (Node.js, Python, PHP) &amp; live PostgreSQL LLM FinOps telemetry</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button type="button"
+                            @click="showEvalDetails = !showEvalDetails"
+                            class="text-xs text-slate-300 hover:text-white px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800/60 hover:bg-slate-800 transition">
+                        <span x-text="showEvalDetails ? 'Hide Benchmark Matrix' : 'Inspect Benchmark Cases'"></span>
+                    </button>
+                    <button type="button"
+                            @click="fetchAnalyticsOverview()"
+                            class="text-xs text-slate-300 hover:text-white px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800/60 hover:bg-slate-800 transition">
+                        Refresh Metrics
+                    </button>
+                </div>
+            </div>
+
+            <!-- 4 AI Engineer KPI Cards -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <!-- KPI 1: Reachability Triage & Token Savings -->
+                <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <div class="flex items-center justify-between text-xs text-slate-400">
+                        <span>Reachability Triage F1</span>
+                        <span class="font-mono text-emerald-400"
+                              x-text="analytics.evals && analytics.evals.reachability ? (analytics.evals.reachability.token_savings_pct + '% saved') : '-'"></span>
+                    </div>
+                    <div class="text-2xl font-bold text-white font-mono"
+                         x-text="analytics.evals && analytics.evals.reachability ? (analytics.evals.reachability.f1_pct + '%') : 'N/A'"></div>
+                    <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                        <div class="h-full bg-emerald-500 rounded-full transition-all"
+                             :style="'width: ' + (analytics.evals && analytics.evals.reachability ? analytics.evals.reachability.f1_pct : 0) + '%'"></div>
+                    </div>
+                    <div class="text-[11px] text-slate-400"
+                         x-text="analytics.evals && analytics.evals.reachability ? ('P=' + analytics.evals.reachability.precision_pct + '% / R=' + analytics.evals.reachability.recall_pct + '% • ' + analytics.evals.reachability.suppressed_cases + '/' + analytics.evals.reachability.total_cases + ' dead deps filtered') : 'Run scripts/run_evals.py'"></div>
+                </div>
+
+                <!-- KPI 2: Pass@1 vs Pass@3 Reflection Lift -->
+                <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <div class="flex items-center justify-between text-xs text-slate-400">
+                        <span>Pass@1 -&gt; Pass@3</span>
+                        <span class="font-mono text-blue-400"
+                              x-text="analytics.evals && analytics.evals.remediation ? ('+' + analytics.evals.remediation.reflection_lift_pct + '% lift') : '-'"></span>
+                    </div>
+                    <div class="text-2xl font-bold text-white font-mono flex items-baseline gap-2">
+                        <span x-text="analytics.evals && analytics.evals.remediation ? (analytics.evals.remediation.pass_at_3_pct + '%') : 'N/A'"></span>
+                        <span class="text-xs font-normal text-slate-400"
+                              x-text="analytics.evals && analytics.evals.remediation ? ('from ' + analytics.evals.remediation.pass_at_1_pct + '%') : ''"></span>
+                    </div>
+                    <div class="space-y-1">
+                        <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                            <div class="h-full bg-slate-500 rounded-full"
+                                 :style="'width: ' + (analytics.evals && analytics.evals.remediation ? analytics.evals.remediation.pass_at_1_pct : 0) + '%'"></div>
+                        </div>
+                        <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                            <div class="h-full bg-blue-500 rounded-full"
+                                 :style="'width: ' + (analytics.evals && analytics.evals.remediation ? analytics.evals.remediation.pass_at_3_pct : 0) + '%'"></div>
+                        </div>
+                    </div>
+                    <div class="text-[11px] text-slate-400">LangGraph reflection loop error-guided retries</div>
+                </div>
+
+                <!-- KPI 3: Adversarial PoC Fix Rate -->
+                <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <div class="flex items-center justify-between text-xs text-slate-400">
+                        <span>SAST PoC Red -&gt; Green</span>
+                        <span class="font-mono text-purple-400"
+                              x-text="analytics.evals && analytics.evals.remediation ? (analytics.evals.remediation.sast_poc_verified + '/' + analytics.evals.remediation.sast_total + ' proven') : '-'"></span>
+                    </div>
+                    <div class="text-2xl font-bold text-white font-mono"
+                         x-text="analytics.evals && analytics.evals.remediation ? (analytics.evals.remediation.sast_poc_fix_rate_pct + '%') : 'N/A'"></div>
+                    <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                        <div class="h-full bg-purple-500 rounded-full"
+                             :style="'width: ' + (analytics.evals && analytics.evals.remediation ? analytics.evals.remediation.sast_poc_fix_rate_pct : 0) + '%'"></div>
+                    </div>
+                    <div class="text-[11px] text-slate-400">Exploit fails pre-patch, passes post-patch (--network none)</div>
+                </div>
+
+                <!-- KPI 4: Live LLM FinOps Telemetry -->
+                <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <div class="flex items-center justify-between text-xs text-slate-400">
+                        <span>LLM FinOps (30d)</span>
+                        <span class="font-mono text-amber-400"
+                              x-text="'$' + Number((analytics.llm && analytics.llm.total_cost_usd) || 0).toFixed(4)"></span>
+                    </div>
+                    <div class="text-2xl font-bold text-white font-mono"
+                         x-text="((analytics.llm && analytics.llm.total_tokens) || 0).toLocaleString() + ' tok'"></div>
+                    <div class="grid grid-cols-2 gap-1 text-[11px] font-mono text-slate-300 pt-1">
+                        <div>Calls: <span class="text-white" x-text="(analytics.llm && analytics.llm.total_calls) || 0"></span></div>
+                        <div>Avg: <span class="text-white" x-text="((analytics.llm && analytics.llm.avg_latency_ms) || 0) + 'ms'"></span></div>
+                    </div>
+                    <div class="text-[11px] text-slate-400"
+                         x-text="'Success: ' + ((analytics.llm && analytics.llm.success_rate) || 0) + '% • P95: ' + ((analytics.llm && analytics.llm.p95_latency_ms) || 0) + 'ms'"></div>
+                </div>
+            </div>
+
+            <!-- Per-Node Live LLM Telemetry Breakdown (when traces exist) -->
+            <div x-show="analytics.llm && analytics.llm.by_node && analytics.llm.by_node.length > 0" x-cloak
+                 class="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-2">
+                <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Live LLM Latency &amp; Token Breakdown by Node</div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-xs text-left">
+                        <thead class="text-slate-400 border-b border-slate-800">
+                            <tr>
+                                <th class="py-1.5 pr-4">Node</th>
+                                <th class="py-1.5 pr-4">Calls</th>
+                                <th class="py-1.5 pr-4">Tokens</th>
+                                <th class="py-1.5 pr-4">Avg Latency</th>
+                                <th class="py-1.5">Est. Cost (USD)</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-800/60 font-mono text-slate-200">
+                            <template x-for="n in analytics.llm.by_node" :key="n.node_name">
+                                <tr>
+                                    <td class="py-1.5 pr-4 text-blue-300" x-text="n.node_name"></td>
+                                    <td class="py-1.5 pr-4" x-text="n.calls"></td>
+                                    <td class="py-1.5 pr-4" x-text="n.total_tokens.toLocaleString()"></td>
+                                    <td class="py-1.5 pr-4" x-text="n.avg_latency_ms + ' ms'"></td>
+                                    <td class="py-1.5 text-emerald-400" x-text="'$' + Number(n.total_cost_usd || 0).toFixed(6)"></td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Expandable Curated Benchmark Case Matrix -->
+            <div x-show="showEvalDetails && analytics.evals && analytics.evals.available" x-cloak
+                 class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Suite A: Reachability Triage (10 Multi-Lang Cases)</div>
+                    <div class="max-h-60 overflow-y-auto terminal-scroll">
+                        <table class="w-full text-[11px] text-left">
+                            <thead class="text-slate-400 border-b border-slate-800">
+                                <tr>
+                                    <th class="py-1 pr-2">Case</th>
+                                    <th class="py-1 pr-2">Package</th>
+                                    <th class="py-1 pr-2">Expected</th>
+                                    <th class="py-1">Result</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-800/50 font-mono">
+                                <template x-for="c in (analytics.evals.reachability ? analytics.evals.reachability.cases : [])" :key="c.id">
+                                    <tr>
+                                        <td class="py-1 pr-2 text-slate-300" x-text="c.id"></td>
+                                        <td class="py-1 pr-2 text-blue-300" x-text="c.package_name"></td>
+                                        <td class="py-1 pr-2 text-slate-400" x-text="c.expected_reachable ? 'Reachable' : 'Dead'"></td>
+                                        <td class="py-1 font-bold"
+                                            :class="(c.outcome === 'TP' || c.outcome === 'TN') ? 'text-emerald-400' : 'text-rose-400'"
+                                            x-text="c.outcome"></td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Suite B: Remediation &amp; Red-&gt;Green PoC (8 Cases)</div>
+                    <div class="max-h-60 overflow-y-auto terminal-scroll">
+                        <table class="w-full text-[11px] text-left">
+                            <thead class="text-slate-400 border-b border-slate-800">
+                                <tr>
+                                    <th class="py-1 pr-2">Case</th>
+                                    <th class="py-1 pr-2">Type</th>
+                                    <th class="py-1 pr-2">Attempt</th>
+                                    <th class="py-1">Red -&gt; Green</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-800/50 font-mono">
+                                <template x-for="c in (analytics.evals.remediation ? analytics.evals.remediation.cases : [])" :key="c.id">
+                                    <tr>
+                                        <td class="py-1 pr-2 text-slate-300" x-text="c.id"></td>
+                                        <td class="py-1 pr-2 text-purple-300 uppercase" x-text="c.category"></td>
+                                        <td class="py-1 pr-2 text-blue-300" x-text="c.passed_attempt ? ('Pass@' + c.passed_attempt) : 'FAIL'"></td>
+                                        <td class="py-1 text-emerald-400"
+                                            x-text="c.category === 'sast' ? ('exit ' + c.poc_red_exit_code + ' -> ' + c.poc_green_exit_code) : 'Manifest OK'"></td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </section>
 
         <!-- Grid Top: GitHub Status, AGY Auth, & Architecture Specs -->
         <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -868,6 +1121,29 @@
                             </a>
                         </div>
 
+                        <!-- Adversarial PoC Red -> Green Proof Banner -->
+                        <div x-show="activeRun && activeRun.state && activeRun.state.poc_verification && activeRun.state.poc_verification.status !== 'not_applicable'" x-cloak
+                             class="p-4 rounded-xl border space-y-2"
+                             :class="activeRun && activeRun.state && activeRun.state.poc_verification && activeRun.state.poc_verification.status === 'red_to_green_passed' ? 'bg-purple-950/30 border-purple-500/40' : 'bg-amber-950/20 border-amber-500/30'">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <div class="text-xs font-bold uppercase tracking-wider text-purple-300">
+                                        Adversarial PoC Verification (Smart Hybrid SAST Gate)
+                                    </div>
+                                    <div class="text-xs text-slate-300 mt-0.5"
+                                         x-text="activeRun && activeRun.state && activeRun.state.poc_verification ? (activeRun.state.poc_verification.summary || activeRun.state.poc_verification.status) : ''"></div>
+                                </div>
+                                <span class="text-xs font-mono font-semibold px-3 py-1 rounded-full border"
+                                      :class="activeRun && activeRun.state && activeRun.state.poc_verification && activeRun.state.poc_verification.status === 'red_to_green_passed' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' : 'bg-amber-500/10 text-amber-300 border-amber-500/30'"
+                                      x-text="activeRun && activeRun.state && activeRun.state.poc_verification && activeRun.state.poc_verification.status === 'red_to_green_passed' ? ('RED exit ' + activeRun.state.poc_verification.red_exit_code + ' -> GREEN exit 0') : (activeRun && activeRun.state && activeRun.state.poc_verification ? activeRun.state.poc_verification.status : '')"></span>
+                            </div>
+                            <details x-show="activeRun && activeRun.state && activeRun.state.poc_verification && activeRun.state.poc_verification.poc_code" class="text-xs">
+                                <summary class="cursor-pointer text-blue-400 hover:text-blue-300 font-medium">View Generated Adversarial PoC Script</summary>
+                                <pre class="mt-2 p-3 bg-slate-950 border border-slate-800 rounded-lg text-[11px] font-mono text-slate-200 overflow-x-auto terminal-scroll"
+                                     x-text="activeRun && activeRun.state && activeRun.state.poc_verification ? activeRun.state.poc_verification.poc_code : ''"></pre>
+                            </details>
+                        </div>
+
                         <!-- Clean Repository / Suppressed Findings Banner -->
                         <div x-show="activeRun && activeRun.status === 'COMPLETED' && !activeRun.pr_url" x-cloak
                              class="p-4 bg-slate-900/60 border border-slate-700/60 rounded-xl flex items-center justify-between">
@@ -1008,6 +1284,13 @@
 
                 agyStatus: { connected: false, provider: 'agy', model: 'gemini-3.8-flash', account: null },
                 terminalEnabled: __TERMINAL_ENABLED__,
+                authStatus: { auth_required: false, is_admin: true, public_showcase_mode: false },
+                showUnlockModal: false,
+                unlockTokenInput: '',
+                unlockError: '',
+                isUnlocking: false,
+                analytics: { llm: null, evals: null, pipeline: null },
+                showEvalDetails: false,
                 isConnectingAgy: false,
                 authUrl: '',
                 authCode: '',
@@ -1128,6 +1411,8 @@
                         window.history.replaceState({}, document.title, window.location.pathname);
                     }
 
+                    this.fetchAuthSession();
+                    this.fetchAnalyticsOverview();
                     this.fetchGithubStatus();
                     this.fetchAgyStatus();
                     this.fetchRuns();
@@ -1137,12 +1422,74 @@
                     // Periodic polling
                     setInterval(() => {
                         this.fetchRuns();
+                        this.fetchAnalyticsOverview();
                         this.fetchAgyStatus();
                         this.fetchGithubStatus();
-                        if (this.githubStatus.connected && this.githubRepos.length === 0) {
+                        if (this.authStatus.is_admin && this.githubStatus.connected && this.githubRepos.length === 0) {
                             this.fetchGithubRepos();
                         }
                     }, 3500);
+                },
+
+                async fetchAuthSession() {
+                    try {
+                        const res = await fetch('/api/auth/session');
+                        if (res.ok) {
+                            this.authStatus = await res.json();
+                        }
+                    } catch (e) {
+                        console.error('Error fetching auth session:', e);
+                    }
+                },
+
+                async fetchAnalyticsOverview() {
+                    try {
+                        const res = await fetch('/api/analytics/overview?days=30');
+                        if (res.ok) {
+                            this.analytics = await res.json();
+                        }
+                    } catch (e) {
+                        console.error('Error fetching analytics overview:', e);
+                    }
+                },
+
+                async submitAdminUnlock() {
+                    this.isUnlocking = true;
+                    this.unlockError = '';
+                    try {
+                        const res = await fetch('/api/auth/unlock', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ token: this.unlockTokenInput })
+                        });
+                        if (res.ok) {
+                            this.showUnlockModal = false;
+                            this.unlockTokenInput = '';
+                            await this.fetchAuthSession();
+                            await this.fetchGithubStatus();
+                            await this.fetchGithubRepos();
+                            await this.fetchScheduledRepos();
+                            await this.fetchSchedulerConfig();
+                        } else {
+                            const err = await res.json().catch(() => ({}));
+                            this.unlockError = err.detail || 'Invalid token.';
+                        }
+                    } catch (e) {
+                        this.unlockError = 'Network error while unlocking.';
+                    } finally {
+                        this.isUnlocking = false;
+                    }
+                },
+
+                async lockAdmin() {
+                    try {
+                        await fetch('/api/auth/logout', { method: 'POST' });
+                        await this.fetchAuthSession();
+                        this.githubRepos = [];
+                        this.scheduledRepos = [];
+                    } catch (e) {
+                        console.error('Failed to lock admin session:', e);
+                    }
                 },
 
                 async fetchGithubStatus() {
@@ -1151,7 +1498,7 @@
                         const res = await fetch('/api/github/status');
                         if (res.ok && epoch === this.githubStatusEpoch && !this.isLoggingOutGithub) {
                             this.githubStatus = await res.json();
-                            if (this.githubStatus.connected && this.githubRepos.length === 0) {
+                            if (this.authStatus.is_admin && this.githubStatus.connected && this.githubRepos.length === 0) {
                                 this.fetchGithubRepos();
                             }
                         }

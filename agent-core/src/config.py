@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     n8n_callback_secret: Optional[str] = None
     telegram_webhook_secret: Optional[str] = None
     enable_web_terminal: bool = Field(default=True)
+    public_showcase_mode: bool = Field(default=False)
 
 
 settings = Settings()

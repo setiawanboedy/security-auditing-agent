@@ -1,6 +1,25 @@
 # Autonomous Security Auditing & Auto-Remediation Bot
 
-Sistem otomatisasi keamanan *end-to-end* berbasis AI Agent untuk memindai kerentanan repositori (**Trivy SCA + Semgrep SAST**), menyaring *false positive* lewat **Reachability Triage**, membuat patch minimal secara deterministik (**LangGraph + LiteLLM/AGY**), menguji patch di **Two-Stage Isolated Docker Sandbox** (`--network none` + `--cap-drop=ALL`), dan mengirimkan **Bundled Pull Request** dengan gerbang persetujuan manusia (**Human-in-the-Loop** via Telegram, Web Dashboard, atau GitHub).
+Sistem otomatisasi keamanan *end-to-end* berbasis AI Agent untuk memindai kerentanan repositori (**Trivy SCA + Semgrep SAST**), menyaring *false positive* lewat **Reachability Triage**, membuat patch minimal secara deterministik (**LangGraph + LiteLLM/AGY**), membuktikan perbaikan di **Two-Stage Isolated Docker Sandbox** (`--network none` + **Smart Hybrid Red-to-Green Adversarial PoC**), melacak **LLM FinOps Telemetry**, dan mengirimkan **Bundled Pull Request** dengan gerbang persetujuan manusia (**Human-in-the-Loop** via Telegram, Web Dashboard, atau GitHub).
+
+---
+
+## AI Evaluation & Benchmark Results
+
+Hasil evaluasi otomatis terhadap 18 kasus *ground-truth* multi-bahasa (Node.js, Python, PHP) melalui [`scripts/run_evals.py`](scripts/run_evals.py) — detail lengkap di [`docs/EVAL_REPORT.md`](docs/EVAL_REPORT.md):
+
+| Benchmark Metric | Result | Detail |
+| :--- | :--- | :--- |
+| **Reachability Triage F1** | `100.0%` (`P=100% / R=100%`) | 10 kasus Node.js, Python, PHP via `ReachabilityAnalyzer` |
+| **Dead-Code Token Savings** | `50.0%` (~`11,000` tokens) | 5/10 dependensi *transitive* mati disaring sebelum patching LLM |
+| **Remediation Pass@1 -> Pass@3** | `75.0%` -> `100.0%` (**+25.0% Lift**) | Bukti peningkatan akurasi oleh LangGraph *reflection retry loop* |
+| **SAST Adversarial PoC Fix Rate** | `100.0%` (`6/6` proven) | Exploit PoC gagal pada kode rentan (**RED**) -> lulus pasca-patch (**GREEN**) |
+
+> Jalankan ulang benchmark secara lokal (`offline_deterministic`) atau terhadap model live (`--mode live`):
+> ```bash
+> python scripts/run_evals.py --mode offline_deterministic
+> python scripts/run_evals.py --mode live
+> ```
 
 ---
 
@@ -58,6 +77,9 @@ Setelah patch lolos verifikasi di sandbox terisolasi, PR siap ditinjau langsung 
 
 ## Keunggulan Keamanan & Engineering
 
+- **LLM Observability & FinOps Telemetry (`llm_traces`)**: Mencatat token (`exact` dari LiteLLM / estimasi terkalibrasi untuk AGY), latency (avg & P95), status sukses/error, dan estimasi biaya USD per node (`reachability_triage`, `patch_generation`, `adversarial_poc`) langsung di PostgreSQL tanpa container tambahan (ramah VPS 1 vCPU / 2GB RAM).
+- **Smart Hybrid Adversarial PoC Verification**: Untuk temuan SAST (Semgrep), agent otomatis membuat skrip uji eksploitasi stdlib-only dan menjalankannya dua kali di container `--network none` — wajib **FAIL (RED)** pada kode pra-patch dan **PASS (GREEN)** pada kode pasca-patch, melampirkan bukti Red->Green ke PR body & Dashboard. Untuk temuan SCA (Trivy), verifikasi memakai Two-Stage Sandbox + manifest check.
+- **Public Read-Only Showcase Mode + Admin Unlock**: Set `PUBLIC_SHOWCASE_MODE=true` bersama `DASHBOARD_AUTH_TOKEN` agar recruiter/pengunjung dapat langsung mengeksplorasi AI Analytics, benchmark, dan log audit secara *read-only* tanpa login, sementara seluruh aksi mutasi (scan, approve, disconnect, terminal) tetap terkunci oleh token admin.
 - **Isolated DooD Sandbox (`secbot_sandbox_staging`)**: Container sandbox sibling hanya me-mount named volume staging terpisah (bukan `--volumes-from security-agent-core`), sehingga file sensitif seperti `.env`, session OAuth, dan `/var/run/docker.sock` tidak pernah terekspos ke kode repo target.
 - **Container Hardening & Two-Stage Isolation**:
   - Stage 1 (`bridge`): Mengunduh dependensi di direktori staging terpisah dengan `--ignore-scripts` (npm) / `--no-scripts --no-plugins` (Composer).
@@ -78,21 +100,26 @@ Setelah patch lolos verifikasi di sandbox terisolasi, PR siap ditinjau langsung 
 │   ├── Dockerfile                  # Python 3.11 + Git + Docker CLI + Trivy + Semgrep
 │   ├── requirements.txt            # Dependensi FastAPI, LangGraph, asyncpg, httpx, dll.
 │   └── src/
-│       ├── api/                    # FastAPI routes, Auth Guard, Dashboard, Web Terminal, TelegramBot
-│       ├── db/                     # PostgreSQL schema & repository (runs, vulns, auth, schedules)
-│       ├── graph/                  # LangGraph 7-node workflow & StepLogger
-│       ├── llm/                    # LiteLLM Proxy Client & Antigravity CLI Client
-│       ├── sandbox/                # DockerSandboxRunner (Two-Stage + isolated staging volume)
+│       ├── api/                    # FastAPI routes, Auth/Showcase Guard, Dashboard, Analytics, Terminal, TelegramBot
+│       ├── db/                     # PostgreSQL schema & repository (runs, vulns, auth, schedules, llm_traces)
+│       ├── evals/                  # Ground-truth AI evaluation runner (Reachability, Pass@1/Pass@3, PoC)
+│       ├── graph/                  # LangGraph 7-node workflow, Reflection Loop & StepLogger
+│       ├── llm/                    # LiteLLM Proxy Client, AGY Client & FinOps Telemetry context
+│       ├── sandbox/                # DockerSandboxRunner (Two-Stage + Red-to-Green PoC + staging volume)
 │       ├── scanners/               # Runner & parser Trivy SCA & Semgrep SAST
-│       ├── schemas/                # Pydantic SecurityAgentState & VulnerabilityItem
-│       ├── templates/              # UI Dashboard & Web Terminal (xterm.js)
+│       ├── schemas/                # Pydantic SecurityAgentState, VulnerabilityItem & PoCVerificationResult
+│       ├── templates/              # UI Control Panel, AI Analytics, PoC Inspector & Web Terminal
 │       ├── triage/                 # ReachabilityAnalyzer (Manifest + Regex/AST + LLM)
-│       └── vcs/                    # GitHub REST API client & Bundled PR formatter
+│       └── vcs/                    # GitHub REST API client & Bundled PR formatter (with Red->Green proof)
 ├── docs/
 │   ├── assets/                     # Screenshot UI untuk dokumentasi
+│   ├── EVAL_REPORT.md              # Laporan benchmark AI terbaru hasil scripts/run_evals.py
 │   ├── study-guide/                # Panduan belajar arsitektur lengkap & bank Q&A interview
 │   ├── dokumen_rencana_arsitektur_implementasi.md
 │   └── PANDUAN_LANGKAH_PENGUJIAN.md
+├── evals/
+│   ├── dataset.json                # 18 kasus ground-truth multi-bahasa (Node.js, Python, PHP)
+│   └── latest_report.json          # Output JSON benchmark untuk Dashboard & /api/analytics/evals
 ├── n8n/workflows/                  # Workflow n8n siap impor (Cron & HITL webhook)
 ├── scripts/                        # Utilitas lokal & live integration checks
 ├── tests/                          # Unified Pytest unit test suite

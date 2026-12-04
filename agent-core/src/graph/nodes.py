@@ -9,11 +9,17 @@ import httpx
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Union
 
-from ..schemas.state import SecurityAgentState, VulnerabilityItem
+from ..schemas.state import (
+    PoCVerificationResult,
+    ScannerSource,
+    SecurityAgentState,
+    VulnerabilityItem,
+)
 from ..scanners.trivy import TrivyScanner
 from ..scanners.semgrep import SemgrepScanner
 from ..triage.reachability import ReachabilityAnalyzer
 from ..llm.client import LiteLLMClient, create_llm_client
+from ..llm.telemetry import llm_trace_context
 from ..sandbox.docker_runner import DockerSandboxRunner
 from ..vcs.github import GitHubClient
 from ..config import settings
@@ -308,7 +314,13 @@ class SecurityAgentNodes:
         for v in vulns:
             if step_logger:
                 step_logger.log("reachability_triage", f"Analyzing AST import references for {v.vuln_id} ({v.package_name})...")
-            is_reachable = await self.reachability.evaluate_vulnerability(work_dir, v)
+            with llm_trace_context(
+                run_id=state.get("run_id"),
+                repo_name=state.get("repo_name"),
+                node_name="reachability_triage",
+                vuln_id=v.vuln_id,
+            ):
+                is_reachable = await self.reachability.evaluate_vulnerability(work_dir, v)
             if is_reachable:
                 actionable.append(v)
                 if step_logger:
@@ -451,6 +463,7 @@ class SecurityAgentNodes:
 
         test_stderr = state.get("test_output") if retry_count > 0 else None
         initial_contents: Dict[str, str] = {}
+        pre_patch_files: Dict[str, str] = dict(state.get("pre_patch_files") or {})
         remediated: List[VulnerabilityItem] = []
         last_error: Optional[str] = None
 
@@ -476,20 +489,27 @@ class SecurityAgentNodes:
 
             if rel_path not in initial_contents:
                 initial_contents[rel_path] = current_content
+            pre_patch_files.setdefault(rel_path, current_content)
 
             logger.info(f"[Node 3] [{idx}/{len(candidates)}] Generating patch for {vuln.vuln_id} in {rel_path}")
             if step_logger and len(candidates) > 1:
                 step_logger.log("patch_generation", f"[{idx}/{len(candidates)}] Remediating {vuln.vuln_id} in {rel_path}...")
 
             try:
-                revised_raw = await self.llm.generate_code_patch(
-                    file_path=rel_path,
-                    file_content=current_content,
+                with llm_trace_context(
+                    run_id=state.get("run_id"),
+                    repo_name=state.get("repo_name"),
+                    node_name="patch_generation",
                     vuln_id=vuln.vuln_id,
-                    vuln_description=vuln.description,
-                    fixed_version=vuln.fixed_version,
-                    test_failure_stderr=test_stderr
-                )
+                ):
+                    revised_raw = await self.llm.generate_code_patch(
+                        file_path=rel_path,
+                        file_content=current_content,
+                        vuln_id=vuln.vuln_id,
+                        vuln_description=vuln.description,
+                        fixed_version=vuln.fixed_version,
+                        test_failure_stderr=test_stderr
+                    )
             except ValueError as ve:
                 last_error = str(ve)
                 logger.warning(f"[Node 3] Skipping {vuln.vuln_id}: {last_error}")
@@ -543,9 +563,198 @@ class SecurityAgentNodes:
         return {
             "generated_diff": diff_text,
             "remediated_vulns": remediated,
+            "pre_patch_files": pre_patch_files,
             "active_vuln": remediated[0],
             "error_message": None
         }
+
+    @staticmethod
+    def _extract_code_block(raw_text: str) -> str:
+        """Extract runnable code from the largest fenced block (or raw text if unfenced)."""
+        text = (raw_text or "").strip()
+        if not text:
+            return ""
+        fenced = re.findall(r"```[a-zA-Z0-9_.\-]*\s*\n(.*?)```", text, re.DOTALL)
+        if fenced:
+            return max(fenced, key=len).strip()
+        return text
+
+    async def _run_sast_adversarial_poc_gate(
+        self,
+        state: Dict[str, Any],
+        remediated_vulns: List[VulnerabilityItem],
+        step_logger: Optional[StepLogger],
+    ) -> PoCVerificationResult:
+        """Smart Hybrid PoC gate: Red-to-Green verification for SAST; not_applicable for pure SCA."""
+        sast_vulns = [v for v in remediated_vulns if v.source == ScannerSource.SEMGREP.value]
+        if not sast_vulns:
+            return PoCVerificationResult(
+                status="not_applicable",
+                summary="SCA dependency fix verified via Two-Stage Sandbox & manifest check.",
+            )
+
+        pre_patch_files: Dict[str, str] = dict(state.get("pre_patch_files") or {})
+        work_dir = state["work_dir"]
+
+        target_vuln: Optional[VulnerabilityItem] = None
+        runtime_info = None
+        for v in sast_vulns:
+            rt = DockerSandboxRunner.detect_poc_runtime(v.target_file)
+            if rt and v.target_file in pre_patch_files:
+                target_vuln = v
+                runtime_info = rt
+                break
+
+        if not target_vuln or not runtime_info:
+            primary = sast_vulns[0]
+            return PoCVerificationResult(
+                status="skipped",
+                target_vuln_id=primary.vuln_id,
+                target_file=primary.target_file,
+                summary="Adversarial PoC skipped (unsupported file extension or missing pre-patch snapshot).",
+            )
+
+        if not hasattr(self.llm, "generate_adversarial_poc") or not hasattr(self.sandbox, "run_adversarial_poc"):
+            return PoCVerificationResult(
+                status="skipped",
+                target_vuln_id=target_vuln.vuln_id,
+                target_file=target_vuln.target_file,
+                language=runtime_info[0],
+                summary="Adversarial PoC skipped (client or runner does not implement PoC hooks).",
+            )
+
+        language = runtime_info[0]
+        patched_path = _resolve_safe_target_path(work_dir, target_vuln.target_file)
+        if not patched_path or not patched_path.exists():
+            return PoCVerificationResult(
+                status="error",
+                target_vuln_id=target_vuln.vuln_id,
+                target_file=target_vuln.target_file,
+                language=language,
+                summary=f"Patched file missing for PoC verification: {target_vuln.target_file}",
+            )
+
+        patched_content = patched_path.read_text(encoding="utf-8", errors="ignore")
+        pre_patch_content = pre_patch_files[target_vuln.target_file]
+
+        prev_poc = state.get("poc_verification")
+        prev_failure: Optional[str] = None
+        if prev_poc:
+            prev_dict = prev_poc.model_dump() if hasattr(prev_poc, "model_dump") else dict(prev_poc)
+            if prev_dict.get("status") in ("red_failed_to_reproduce", "green_failed", "error"):
+                prev_failure = (
+                    f"Status: {prev_dict.get('status')}\n"
+                    f"RED output: {prev_dict.get('red_output') or ''}\n"
+                    f"GREEN output: {prev_dict.get('green_output') or ''}"
+                ).strip()
+
+        if step_logger:
+            step_logger.log(
+                "sandbox_verification",
+                f"[Adversarial PoC] Generating Red-to-Green {language} security test for {target_vuln.vuln_id} ({target_vuln.target_file})...",
+            )
+
+        try:
+            with llm_trace_context(
+                run_id=state.get("run_id"),
+                repo_name=state.get("repo_name"),
+                node_name="adversarial_poc",
+                vuln_id=target_vuln.vuln_id,
+            ):
+                poc_raw = await self.llm.generate_adversarial_poc(
+                    file_path=target_vuln.target_file,
+                    vulnerable_content=pre_patch_content,
+                    patched_content=patched_content,
+                    vuln_id=target_vuln.vuln_id,
+                    vuln_description=target_vuln.description,
+                    language=language,
+                    previous_failure=prev_failure,
+                )
+        except Exception as exc:
+            err_msg = f"Failed to generate adversarial PoC: {exc}"
+            logger.warning(f"[Node 4] {err_msg}")
+            return PoCVerificationResult(
+                status="error",
+                target_vuln_id=target_vuln.vuln_id,
+                target_file=target_vuln.target_file,
+                language=language,
+                summary=err_msg,
+            )
+
+        poc_code = self._extract_code_block(poc_raw)
+        if not poc_code:
+            return PoCVerificationResult(
+                status="error",
+                target_vuln_id=target_vuln.vuln_id,
+                target_file=target_vuln.target_file,
+                language=language,
+                summary="LLM returned empty adversarial PoC script.",
+            )
+
+        poc_run = await self.sandbox.run_adversarial_poc(
+            repo_dir=work_dir,
+            target_rel_path=target_vuln.target_file,
+            pre_patch_content=pre_patch_content,
+            poc_code=poc_code,
+        )
+
+        if poc_run.docker_unavailable or poc_run.status == "skipped":
+            return PoCVerificationResult(
+                status="skipped",
+                target_vuln_id=target_vuln.vuln_id,
+                target_file=target_vuln.target_file,
+                language=poc_run.language,
+                poc_filename=poc_run.poc_filename,
+                poc_code=poc_code,
+                red_exit_code=poc_run.red_exit_code,
+                red_output=poc_run.red_output,
+                summary="Adversarial PoC skipped (Docker unavailable in environment).",
+            )
+
+        if poc_run.status == "red_to_green_passed":
+            summary = (
+                f"Red-to-Green verified in offline --network none sandbox "
+                f"(pre-patch RED exit {poc_run.red_exit_code} -> post-patch GREEN exit 0)."
+            )
+            if step_logger:
+                step_logger.log("sandbox_verification", f"[Adversarial PoC] PASSED: {summary}")
+            return PoCVerificationResult(
+                status="red_to_green_passed",
+                target_vuln_id=target_vuln.vuln_id,
+                target_file=target_vuln.target_file,
+                language=poc_run.language,
+                poc_filename=poc_run.poc_filename,
+                poc_code=poc_code,
+                red_exit_code=poc_run.red_exit_code,
+                red_reproduced=True,
+                green_exit_code=0,
+                green_passed=True,
+                red_output=poc_run.red_output[:2000],
+                green_output=poc_run.green_output[:2000],
+                summary=summary,
+            )
+
+        summary = (
+            f"Adversarial PoC failed ({poc_run.status}): "
+            f"RED exit={poc_run.red_exit_code}, GREEN exit={poc_run.green_exit_code}."
+        )
+        if step_logger:
+            step_logger.log("sandbox_verification", f"[Adversarial PoC] FAILED: {summary}", level="WARN")
+        return PoCVerificationResult(
+            status=poc_run.status,
+            target_vuln_id=target_vuln.vuln_id,
+            target_file=target_vuln.target_file,
+            language=poc_run.language,
+            poc_filename=poc_run.poc_filename,
+            poc_code=poc_code,
+            red_exit_code=poc_run.red_exit_code,
+            red_reproduced=poc_run.red_reproduced,
+            green_exit_code=poc_run.green_exit_code,
+            green_passed=poc_run.green_passed,
+            red_output=poc_run.red_output[:2000],
+            green_output=poc_run.green_output[:2000],
+            summary=summary,
+        )
 
     async def sandbox_verification_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
         """Node 4: Executes two-stage dependency install and offline unit/build verification."""
@@ -597,6 +806,37 @@ class SecurityAgentNodes:
 
         sandbox_skipped = is_missing_runner or explicit_skip or (verification_mode == "skipped")
         is_verified = result.passed or sandbox_skipped
+        final_test_output = result.stderr if not result.passed else result.stdout
+
+        # Smart Hybrid Adversarial PoC Gate (required for SAST; SCA uses Two-Stage Sandbox)
+        raw_remediated = state.get("remediated_vulns") or ([state["active_vuln"]] if state.get("active_vuln") else [])
+        remediated_vulns = [_normalize_vuln(v) for v in raw_remediated if v is not None]
+        poc_verification = PoCVerificationResult(
+            status="not_applicable",
+            summary="SCA dependency fix verified via Two-Stage Sandbox & manifest check.",
+        )
+
+        if is_verified and any(v.source == ScannerSource.SEMGREP.value for v in remediated_vulns):
+            poc_verification = await self._run_sast_adversarial_poc_gate(
+                state=state,
+                remediated_vulns=remediated_vulns,
+                step_logger=step_logger,
+            )
+            if poc_verification.status == "red_to_green_passed":
+                is_verified = True
+                sandbox_skipped = False
+                poc_note = f"[Adversarial PoC PASSED] {poc_verification.summary}"
+                final_test_output = f"{final_test_output}\n{poc_note}".strip()
+            elif poc_verification.status in ("red_failed_to_reproduce", "green_failed", "error"):
+                is_verified = False
+                sandbox_skipped = False
+                poc_err = (
+                    f"[Adversarial PoC Verification Failed: {poc_verification.status}]\n"
+                    f"Summary: {poc_verification.summary}\n"
+                    f"RED output: {poc_verification.red_output or ''}\n"
+                    f"GREEN output: {poc_verification.green_output or ''}"
+                ).strip()
+                final_test_output = f"{final_test_output}\n{poc_err}".strip()
 
         if step_logger:
             if result.stdout:
@@ -606,7 +846,12 @@ class SecurityAgentNodes:
                 for line in result.stderr.strip().splitlines()[:12]:
                     step_logger.log("sandbox_verification", line, level="WARN")
 
-            if result.passed and not sandbox_skipped:
+            if is_verified and poc_verification.status == "red_to_green_passed":
+                step_logger.complete_step(
+                    "sandbox_verification",
+                    f"Sandbox + Adversarial PoC verified Red->Green in offline --network none container!"
+                )
+            elif is_verified and not sandbox_skipped:
                 mode_label = (
                     "Build/typecheck fallback"
                     if verification_mode == "build_fallback"
@@ -618,10 +863,15 @@ class SecurityAgentNodes:
                     "sandbox_verification",
                     f"{mode_label} verified successfully in offline Stage 2 sandbox! (Exit code: {result.exit_code})"
                 )
-            elif sandbox_skipped:
+            elif is_verified and sandbox_skipped:
                 step_logger.complete_step(
                     "sandbox_verification",
                     f"Sandbox verification bypassed: Test runner/Docker unavailable or no test/build configuration found (Exit code: {result.exit_code})."
+                )
+            elif poc_verification.status in ("red_failed_to_reproduce", "green_failed", "error"):
+                step_logger.fail_step(
+                    "sandbox_verification",
+                    f"Adversarial PoC verification failed ({poc_verification.status}). Routing to reflection loop."
                 )
             elif stage_failed == "stage1_install":
                 step_logger.fail_step(
@@ -636,12 +886,14 @@ class SecurityAgentNodes:
 
         logger.info(
             f"Sandbox test result: Passed={result.passed}, ExitCode={result.exit_code}, "
-            f"Skipped={sandbox_skipped}, Mode={verification_mode}, StageFailed={stage_failed}"
+            f"Skipped={sandbox_skipped}, Mode={verification_mode}, StageFailed={stage_failed}, "
+            f"PoC={poc_verification.status}"
         )
         return {
             "is_verified": is_verified,
             "sandbox_skipped": sandbox_skipped,
-            "test_output": result.stderr if not result.passed else result.stdout
+            "test_output": final_test_output,
+            "poc_verification": poc_verification,
         }
 
     async def reflection_and_retry_node(self, raw_state: Union[SecurityAgentState, Dict[str, Any]]) -> Dict[str, Any]:
@@ -855,7 +1107,8 @@ class SecurityAgentNodes:
             diff_text=state.get("generated_diff", "Diff not available"),
             test_output=state.get("test_output"),
             sandbox_skipped=state.get("sandbox_skipped", False),
-            vulns=remediated_list
+            vulns=remediated_list,
+            poc_verification=state.get("poc_verification"),
         )
 
         pr_url = await self.github.create_pull_request(

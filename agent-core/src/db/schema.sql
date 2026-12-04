@@ -87,5 +87,29 @@ CREATE TABLE IF NOT EXISTS scheduled_repositories (
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_repos_active ON scheduled_repositories(is_active);
 
+-- Lightweight LLM Observability & FinOps Traces
+CREATE TABLE IF NOT EXISTS llm_traces (
+    id SERIAL PRIMARY KEY,
+    run_id VARCHAR(64),
+    repo_name VARCHAR(255),
+    node_name VARCHAR(64) NOT NULL,
+    provider VARCHAR(32) NOT NULL,
+    model VARCHAR(128) NOT NULL,
+    vuln_id VARCHAR(128),
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    usage_source VARCHAR(16) NOT NULL DEFAULT 'estimated', -- 'exact' | 'estimated'
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    estimated_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    status VARCHAR(32) NOT NULL DEFAULT 'success', -- 'success' | 'error'
+    error_message TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_traces_run_id ON llm_traces(run_id);
+CREATE INDEX IF NOT EXISTS idx_llm_traces_created_at ON llm_traces(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_llm_traces_node_name ON llm_traces(node_name);
+
 
 

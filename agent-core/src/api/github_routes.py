@@ -13,7 +13,12 @@ from pydantic import BaseModel
 from pathlib import Path
 
 from ..config import settings
-from .auth import is_https_request
+from .auth import (
+    get_configured_auth_token,
+    is_https_request,
+    is_public_showcase_mode,
+    is_request_admin,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -162,11 +167,17 @@ def _get_active_token() -> Optional[str]:
 
 
 @github_router.get("/status")
-async def get_github_status() -> Dict[str, Any]:
+async def get_github_status(request: Request = None) -> Dict[str, Any]:
     """Check if GitHub integration is connected and return authenticated user profile."""
     global ACTIVE_AUTH_METHOD
     token = _get_active_token()
     oauth_configured = bool(settings.github_client_id and settings.github_client_secret)
+    is_public_viewer = (
+        request is not None
+        and bool(get_configured_auth_token())
+        and is_public_showcase_mode()
+        and not is_request_admin(request)
+    )
 
     if not token or token == "ghp_your_github_token_here":
         ACTIVE_AUTH_METHOD = None
@@ -198,7 +209,8 @@ async def get_github_status() -> Dict[str, Any]:
                     "avatar_url": data.get("avatar_url"),
                     "html_url": data.get("html_url"),
                     "public_repos": data.get("public_repos", 0),
-                    "total_private_repos": data.get("total_private_repos", 0)
+                    "total_private_repos": (None if is_public_viewer else data.get("total_private_repos", 0)),
+                    "showcase_redacted": is_public_viewer,
                 }
             elif res.status_code == 401:
                 return {
@@ -326,7 +338,7 @@ async def github_oauth_callback(
 
 
 @github_router.post("/reload-env")
-async def reload_github_env() -> Dict[str, Any]:
+async def reload_github_env(request: Request) -> Dict[str, Any]:
     """Force re-read GITHUB_TOKEN from .env file without container restart."""
     global ACTIVE_AUTH_METHOD, DISCONNECTED_BY_USER
     token = _scan_env_file_for_token()
@@ -340,7 +352,7 @@ async def reload_github_env() -> Dict[str, Any]:
             await save_auth_session("github", token, auth_type="env")
         except Exception:
             pass
-        return await get_github_status()
+        return await get_github_status(request)
     else:
         return {
             "connected": False,

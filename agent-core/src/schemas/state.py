@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import Dict, List, Optional
 from pydantic import BaseModel, Field
 from enum import Enum
 
@@ -31,6 +31,25 @@ class VulnerabilityItem(BaseModel):
     is_reachable: bool = Field(default=False, description="Determined during Reachability Triage")
 
 
+class PoCVerificationResult(BaseModel):
+    status: str = Field(
+        default="not_applicable",
+        description="not_applicable | red_to_green_passed | red_failed_to_reproduce | green_failed | skipped | error",
+    )
+    target_vuln_id: Optional[str] = None
+    target_file: Optional[str] = None
+    language: Optional[str] = None
+    poc_filename: Optional[str] = None
+    poc_code: Optional[str] = None
+    red_exit_code: Optional[int] = None
+    red_reproduced: bool = False
+    green_exit_code: Optional[int] = None
+    green_passed: bool = False
+    red_output: Optional[str] = None
+    green_output: Optional[str] = None
+    summary: Optional[str] = None
+
+
 class SecurityAgentState(BaseModel):
     run_id: Optional[str] = Field(default=None, description="Active execution Run ID")
     repo_url: str
@@ -40,8 +59,13 @@ class SecurityAgentState(BaseModel):
     detected_vulns: List[VulnerabilityItem] = Field(default_factory=list)
     active_vuln: Optional[VulnerabilityItem] = None
     remediated_vulns: List[VulnerabilityItem] = Field(default_factory=list)
+    pre_patch_files: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Original pre-patch file contents keyed by relative path for Red-to-Green PoC proof",
+    )
     generated_diff: Optional[str] = None
     test_output: Optional[str] = None
+    poc_verification: Optional[PoCVerificationResult] = None
     retry_count: int = 0
     max_retries: int = 3
     is_verified: bool = False

@@ -1,8 +1,10 @@
 import httpx
 import logging
+import time
 from typing import Optional, Dict, Any, List
 
 from ..config import settings
+from .telemetry import emit_llm_trace, estimate_tokens, get_trace_context, llm_trace_context
 
 logger = logging.getLogger(__name__)
 
@@ -37,16 +39,63 @@ class LiteLLMClient:
         if response_format:
             payload["response_format"] = response_format
 
+        prompt_text = "\n".join(str(m.get("content", "")) for m in messages)
+        t0 = time.perf_counter()
+
         async with httpx.AsyncClient(timeout=120.0) as client:
             try:
                 response = await client.post(url, json=payload, headers=headers)
                 response.raise_for_status()
                 data = response.json()
-                return data["choices"][0]["message"]["content"]
+                content = data["choices"][0]["message"]["content"]
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+
+                usage = data.get("usage") or {}
+                if usage.get("prompt_tokens") is not None or usage.get("completion_tokens") is not None:
+                    prompt_tokens = int(usage.get("prompt_tokens") or 0)
+                    completion_tokens = int(usage.get("completion_tokens") or 0)
+                    usage_source = "exact"
+                else:
+                    prompt_tokens = estimate_tokens(prompt_text)
+                    completion_tokens = estimate_tokens(content)
+                    usage_source = "estimated"
+
+                await emit_llm_trace(
+                    provider="litellm",
+                    model=str(data.get("model") or model),
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    latency_ms=latency_ms,
+                    usage_source=usage_source,
+                    status="success",
+                )
+                return content
             except httpx.HTTPStatusError as e:
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                await emit_llm_trace(
+                    provider="litellm",
+                    model=model,
+                    prompt_tokens=estimate_tokens(prompt_text),
+                    completion_tokens=0,
+                    latency_ms=latency_ms,
+                    usage_source="estimated",
+                    status="error",
+                    error_message=f"HTTP {e.response.status_code}: {e.response.text}",
+                )
                 logger.error(f"LiteLLM returned error status {e.response.status_code}: {e.response.text}")
                 raise
             except Exception as e:
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                await emit_llm_trace(
+                    provider="litellm",
+                    model=model,
+                    prompt_tokens=estimate_tokens(prompt_text),
+                    completion_tokens=0,
+                    latency_ms=latency_ms,
+                    usage_source="estimated",
+                    status="error",
+                    error_message=str(e),
+                )
                 logger.error(f"Failed to communicate with LiteLLM proxy: {e}")
                 raise
 
@@ -71,14 +120,16 @@ class LiteLLMClient:
             "Is the vulnerable package/function reachable or imported?"
         )
 
-        response_text = await self.chat_completion(
-            model="triage-model",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
-            temperature=0.0
-        )
+        node_name = get_trace_context().get("node_name") or "reachability_triage"
+        with llm_trace_context(node_name=node_name):
+            response_text = await self.chat_completion(
+                model="triage-model",
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                temperature=0.0
+            )
         return {"raw": response_text}
 
     async def generate_code_patch(
@@ -117,14 +168,73 @@ class LiteLLMClient:
 
         user_prompt += f"\nCurrent File Content:\n```\n{file_content}\n```\n"
 
-        return await self.chat_completion(
-            model="patch-model",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
-            temperature=0.1
+        ctx = get_trace_context()
+        with llm_trace_context(
+            node_name=ctx.get("node_name") or "patch_generation",
+            vuln_id=ctx.get("vuln_id") or vuln_id,
+        ):
+            return await self.chat_completion(
+                model="patch-model",
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                temperature=0.1
+            )
+
+    async def generate_adversarial_poc(
+        self,
+        file_path: str,
+        vulnerable_content: str,
+        patched_content: str,
+        vuln_id: str,
+        vuln_description: str,
+        language: str,
+        previous_failure: Optional[str] = None,
+    ) -> str:
+        """Generate a self-contained Red-to-Green adversarial security PoC test for SAST findings."""
+        system_prompt = (
+            "You are a Senior Offensive Security & AppSec Test Engineer. "
+            "Write a minimal, deterministic, self-contained security regression test (PoC) "
+            "using ONLY the target language's standard library (zero third-party packages, zero network calls). "
+            "REQUIREMENTS:\n"
+            "1. When executed against the VULNERABLE code, the script MUST FAIL (exit non-zero / raise assertion error) "
+            "to prove the exploit or insecure behavior is reproduced (RED).\n"
+            "2. When executed against the PATCHED code, the script MUST PASS (exit 0) to prove the vulnerability is neutralized (GREEN).\n"
+            "3. Load or inspect the target file directly from the current working directory using its relative path.\n"
+            "4. CRITICAL: Output ONLY the complete runnable test script wrapped in a single ``` code block, with no prose."
         )
+
+        user_prompt = (
+            f"Target File: {file_path}\n"
+            f"Language: {language}\n"
+            f"Vulnerability ID: {vuln_id}\n"
+            f"Description: {vuln_description}\n"
+        )
+        if previous_failure:
+            user_prompt += (
+                f"\n[PREVIOUS POC ATTEMPT FAILED]\n{previous_failure}\n"
+                "Revise the test so it fails reliably on the vulnerable version and passes on the patched version.\n"
+            )
+
+        user_prompt += (
+            f"\n--- VULNERABLE FILE (MUST FAIL / RED) ---\n```\n{vulnerable_content[:12000]}\n```\n"
+            f"\n--- PATCHED FILE (MUST PASS / GREEN) ---\n```\n{patched_content[:12000]}\n```\n"
+        )
+
+        ctx = get_trace_context()
+        with llm_trace_context(
+            node_name=ctx.get("node_name") or "adversarial_poc",
+            vuln_id=ctx.get("vuln_id") or vuln_id,
+        ):
+            return await self.chat_completion(
+                model="patch-model",
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.1,
+            )
 
 
 def create_llm_client():
